@@ -1,0 +1,168 @@
+import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import type { ReactNode } from "react";
+import { addDoc, collection, deleteDoc, doc, onSnapshot, query, setDoc, updateDoc, where } from "firebase/firestore";
+import { db } from "@/services/firebase";
+import { useAuth } from "@/features/auth";
+import { useToast } from "@/shared/Toast";
+import type { Playlist, Song } from "@/shared/types";
+
+interface LibraryValue {
+  /** Every playlist of the signed-in user (including "Liked songs"). */
+  lists: Playlist[];
+  liked: Playlist | null;
+  /** User-created playlists only. */
+  playlists: Playlist[];
+  /** Files picked from this device (session only — browsers can't persist them). */
+  local: Song[];
+  addLocal: (files: FileList | File[]) => Song[];
+  isLiked: (song: Song) => boolean;
+  toggleLike: (song: Song) => Promise<void>;
+  createPlaylist: (name: string, firstSong?: Song) => Promise<string | null>;
+  deletePlaylist: (id: string) => Promise<void>;
+  addToPlaylist: (id: string, song: Song) => Promise<void>;
+  removeFromPlaylist: (id: string, songId: string) => Promise<void>;
+}
+
+const LibraryContext = createContext<LibraryValue | null>(null);
+export function useLibrary(): LibraryValue {
+  const ctx = useContext(LibraryContext);
+  if (!ctx) throw new Error("useLibrary must be used inside <LibraryProvider>");
+  return ctx;
+}
+
+/** Firestore rejects `undefined` fields. */
+const clean = (s: Song): Song => JSON.parse(JSON.stringify(s));
+
+/** Songs saved by the old version have no id/source — normalise them. */
+const normalise = (s: Partial<Song> & { src?: string }, i: number): Song => ({
+  id: s.id ?? (s.videoId ? `yt:${s.videoId}` : `legacy:${i}:${s.title ?? ""}`),
+  title: s.title ?? "Untitled",
+  artist: s.artist ?? "",
+  source: s.source ?? (s.videoId ? "youtube" : "local"),
+  videoId: s.videoId,
+  src: s.src,
+  thumbnail: s.thumbnail,
+  duration: s.duration,
+});
+
+export function LibraryProvider({ children }: { children: ReactNode }) {
+  const { user } = useAuth();
+  const toast = useToast();
+  const [lists, setLists] = useState<Playlist[]>([]);
+  const [local, setLocal] = useState<Song[]>([]);
+
+  // Live-sync the user's playlists
+  useEffect(() => {
+    if (!user) { setLists([]); return; }
+    const q = query(collection(db, "playlists"), where("userId", "==", user.uid));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const next = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            name: data.name,
+            userId: data.userId,
+            kind: data.kind ?? "user",
+            createdAt: data.createdAt ?? 0,
+            songs: ((data.songs ?? []) as Partial<Song>[]).map(normalise),
+          } as Playlist;
+        });
+        next.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+        setLists(next);
+      },
+      (err) => { console.error(err); toast("Couldn't load your library. Check your Firestore rules."); },
+    );
+  }, [user, toast]);
+
+  const liked = lists.find((l) => l.kind === "liked") ?? null;
+  const playlists = lists.filter((l) => l.kind !== "liked");
+
+  /** Songs must be YouTube songs and the user must be signed in to be saved. */
+  const canSave = (song?: Song): boolean => {
+    if (!user) { toast("Log in to save music to your account."); return false; }
+    if (song && song.source === "local") {
+      toast("Local files can't be saved to your account — search for the song instead.");
+      return false;
+    }
+    return true;
+  };
+
+  const run = async (fn: () => Promise<unknown>) => {
+    try { await fn(); } catch (e) { console.error(e); toast("Couldn't save that. Please try again."); }
+  };
+
+  const addLocal = useCallback((files: FileList | File[]) => {
+    const added: Song[] = Array.from(files)
+      .filter((f) => f.type.startsWith("audio/") || /\.(mp3|m4a|wav|flac|ogg|aac)$/i.test(f.name))
+      .map((f) => ({
+        id: `local:${f.name}:${f.size}:${f.lastModified}`,
+        source: "local" as const,
+        title: f.name.replace(/\.[^/.]+$/, ""),
+        artist: "",
+        src: URL.createObjectURL(f),
+      }));
+    setLocal((prev) => [...prev, ...added.filter((a) => !prev.some((p) => p.id === a.id))]);
+    return added;
+  }, []);
+
+  const isLiked = (song: Song) => !!liked?.songs.some((s) => s.id === song.id);
+
+  const toggleLike = async (song: Song) => {
+    if (!canSave(song) || !user) return;
+    const has = isLiked(song);
+    const songs = has ? (liked?.songs ?? []).filter((s) => s.id !== song.id) : [...(liked?.songs ?? []), clean(song)];
+    try {
+      await setDoc(doc(db, "playlists", `liked_${user.uid}`), {
+        name: "Liked songs", userId: user.uid, kind: "liked", createdAt: 0, songs,
+      });
+      toast(has ? "Removed from Liked songs" : "Added to Liked songs");
+    } catch (error) {
+      console.error(error);
+      toast("Couldn't save that. Please try again.");
+    }
+  };
+
+  const createPlaylist = async (name: string, firstSong?: Song) => {
+    if (!canSave(firstSong) || !user) return null;
+    if (!name.trim()) return null;
+    let id: string | null = null;
+    await run(async () => {
+      const ref = await addDoc(collection(db, "playlists"), {
+        name: name.trim(), userId: user.uid, kind: "user", createdAt: Date.now(),
+        songs: firstSong ? [clean(firstSong)] : [],
+      });
+      id = ref.id;
+    });
+    if (id) toast(`Created “${name.trim()}”`);
+    return id;
+  };
+
+  const deletePlaylist = async (id: string) => {
+    await run(() => deleteDoc(doc(db, "playlists", id)));
+  };
+
+  const addToPlaylist = async (id: string, song: Song) => {
+    if (!canSave(song)) return;
+    const list = lists.find((l) => l.id === id);
+    if (!list) return;
+    if (list.songs.some((s) => s.id === song.id)) { toast(`Already in “${list.name}”`); return; }
+    await run(() => updateDoc(doc(db, "playlists", id), { songs: [...list.songs, clean(song)] }));
+    toast(`Added to “${list.name}”`);
+  };
+
+  const removeFromPlaylist = async (id: string, songId: string) => {
+    const list = lists.find((l) => l.id === id);
+    if (!list) return;
+    await run(() => updateDoc(doc(db, "playlists", id), { songs: list.songs.filter((s) => s.id !== songId) }));
+  };
+
+  return (
+    <LibraryContext.Provider
+      value={{ lists, liked, playlists, local, addLocal, isLiked, toggleLike, createPlaylist, deletePlaylist, addToPlaylist, removeFromPlaylist }}
+    >
+      {children}
+    </LibraryContext.Provider>
+  );
+}
