@@ -9,6 +9,18 @@ import { createYouTubeSession } from "./youtubeSession";
 
 export type Repeat = "off" | "all" | "one";
 export type AudioPreset = "flat" | "bass" | "vocal" | "treble";
+export type StreamQuality = "auto" | "low" | "medium" | "high";
+// eslint-disable-next-line react-refresh/only-export-components
+export const STREAM_QUALITIES: readonly StreamQuality[] = ["auto", "low", "medium", "high"];
+const youtubeQuality: Record<StreamQuality, string> = {
+  auto: "default", low: "small", medium: "medium", high: "hd720",
+};
+
+function applyStreamQuality(player: YTPlayer, quality: StreamQuality) {
+  try { player.setPlaybackQuality?.(youtubeQuality[quality]); }
+  catch (error) { console.warn("Could not apply streaming quality:", error); }
+}
+
 export interface Source { id: string; name: string }
 
 interface PlayerValue {
@@ -24,6 +36,8 @@ interface PlayerValue {
   autoplay: boolean;
   repeat: Repeat;
   source: Source;
+  streamQuality: StreamQuality;
+  setStreamQuality: (quality: StreamQuality) => void;
   audioPreset: AudioPreset;
   balance: number;
   playbackSpeed: number;
@@ -48,6 +62,7 @@ interface PlayerValue {
 }
 
 const PlayerContext = createContext<PlayerValue | null>(null);
+// eslint-disable-next-line react-refresh/only-export-components
 export function usePlayer(): PlayerValue {
   const ctx = useContext(PlayerContext);
   if (!ctx) throw new Error("usePlayer must be used inside <PlayerProvider>");
@@ -83,6 +98,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [shuffle, setShuffle] = useState(false);
   const [autoplay, setAutoplay] = useState(() => localStorage.getItem("mp-autoplay") !== "false");
   const [repeat, setRepeat] = useState<Repeat>("off");
+  const [streamQuality, setStreamQuality] = useState<StreamQuality>(() => {
+    try {
+      const saved = localStorage.getItem("mp-stream-quality");
+      return STREAM_QUALITIES.find((quality) => quality === saved) ?? "auto";
+    } catch (error) {
+      console.warn("Could not read streaming quality:", error);
+      return "auto";
+    }
+  });
   const [source, setSource] = useState<Source>(() => {
     try { return JSON.parse(sessionStorage.getItem("mp-player-source") ?? "{}") as Source; }
     catch { return { id: "", name: "" }; }
@@ -119,8 +143,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const restorePosition = useRef(queue[index]?.source === "youtube" ? time : null);
 
   // Latest values for callbacks that must stay stable (event handlers, media keys)
-  const live = useRef({ queue, index, shuffle, repeat, volume, autoplay });
-  useEffect(() => { live.current = { queue, index, shuffle, repeat, volume, autoplay }; });
+  const live = useRef({ queue, index, shuffle, repeat, volume, autoplay, streamQuality });
+  useEffect(() => { live.current = { queue, index, shuffle, repeat, volume, autoplay, streamQuality }; });
 
   const currentOf = () => live.current.queue[live.current.index] as Song | undefined;
 
@@ -174,6 +198,30 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     yt.current?.pauseVideo();
     setPlaying(false);
   }, []);
+
+  const previousUid = useRef(listeningUid);
+  useEffect(() => {
+    const previous = previousUid.current;
+    previousUid.current = listeningUid;
+    if (!previous || previous === listeningUid) return;
+    stopAll();
+    yt.current?.stopVideo();
+    audio.current?.removeAttribute("src");
+    restorePosition.current = null;
+    timeRef.current = 0;
+    live.current.queue = [];
+    live.current.index = 0;
+    // Reset player state when its account session ends.
+    /* eslint-disable react-hooks/set-state-in-effect */
+    setQueue([]);
+    setIndex(0);
+    setSource({ id: "", name: "" });
+    setTime(0);
+    setDuration(0);
+    setBuffering(false);
+    setLoadKey((key) => key + 1);
+    /* eslint-enable react-hooks/set-state-in-effect */
+  }, [listeningUid, stopAll]);
 
   const restart = useCallback(() => {
     const cur = currentOf();
@@ -266,7 +314,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       onReady: (player) => { yt.current = player; },
       onStateChange: (state, player) => {
         if (currentOf()?.source !== "youtube") return;
-        if (state === YT_PLAYING) { errorStreak.current = 0; setPlaying(true); setBuffering(false); setDuration(player.getDuration()); }
+        if (state === YT_PLAYING) {
+          applyStreamQuality(player, live.current.streamQuality);
+          errorStreak.current = 0; setPlaying(true); setBuffering(false); setDuration(player.getDuration());
+        }
         else if (state === YT_PAUSED) setPlaying(false);
         else if (state === YT_BUFFERING) setBuffering(true);
         else if (state === YT_ENDED) onTrackEnded();
@@ -310,7 +361,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
             restorePosition.current = null;
             setBuffering(false);
           } else {
-            p.loadVideoById(song.videoId!);
+            const videoId = song.videoId!;
+            try { p.loadVideoById({ videoId, suggestedQuality: youtubeQuality[live.current.streamQuality] }); }
+            catch (error) {
+              console.warn("Retrying track without a quality suggestion:", error);
+              p.loadVideoById(videoId);
+            }
           }
         })
         .catch((error: unknown) => {
@@ -338,6 +394,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }, [playing]);
 
   /* ---------- controls ---------- */
+  useEffect(() => {
+    try { localStorage.setItem("mp-stream-quality", streamQuality); }
+    catch (error) { console.warn("Could not save streaming quality:", error); }
+    if (currentOf()?.source === "youtube" && yt.current) applyStreamQuality(yt.current, streamQuality);
+  }, [streamQuality]);
+
   useEffect(() => {
     const graph = localGraph.current;
     if (graph) {
@@ -494,7 +556,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!("mediaSession" in navigator)) return;
     const ms = navigator.mediaSession;
-    if (!current) { ms.metadata = null; return; }
+    if (!current) { ms.metadata = null; ms.playbackState = "none"; return; }
     const art = current.videoId ? `https://i.ytimg.com/vi/${current.videoId}/mqdefault.jpg` : current.thumbnail;
     ms.metadata = new MediaMetadata({
       title: current.title,
@@ -514,7 +576,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         queue, index, current, playing, buffering, time, duration, volume, shuffle, autoplay, repeat, source,
         playQueue, jumpTo, toggle, next, prev, seek, setVolume, toggleShuffle, toggleAutoplay, cycleRepeat,
         enqueue, playNext, removeFromQueue, audioPreset, balance, playbackSpeed, enhancementEnabled,
-        setAudioPreset, setBalance, setPlaybackSpeed, setEnhancementEnabled,
+        setAudioPreset, setBalance, setPlaybackSpeed, setEnhancementEnabled, streamQuality, setStreamQuality,
       }}
     >
       {children}

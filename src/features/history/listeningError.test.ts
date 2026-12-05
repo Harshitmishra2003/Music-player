@@ -4,6 +4,8 @@ import { listeningErrorMessage } from "./listeningError";
 describe("listening data errors", () => {
   it("explains permission failures without blaming connectivity", () => {
     expect(listeningErrorMessage({ code: "permission-denied" })).toContain("Firestore permissions");
+    expect(listeningErrorMessage({ code: "permission-denied" }, "Search history"))
+      .toContain("Search history is blocked");
   });
 
   it("suggests signing in again for an invalid session", () => {

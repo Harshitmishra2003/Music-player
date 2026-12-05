@@ -20,27 +20,38 @@ export interface DailyMix {
   day: string;
   songs: Song[];
   basedOn: string[];
+  playlists?: DailyPlaylist[];
+}
+
+export interface DailyPlaylist {
+  name: string;
+  songs: Song[];
 }
 
 interface ListeningData {
   uid: string;
   history: ListeningEntry[];
   mixes: DailyMix[];
+  searches: string[];
   historyLoaded: boolean;
   mixesLoaded: boolean;
+  searchesLoaded: boolean;
   historySynced: boolean;
   mixesSynced: boolean;
+  searchesSynced: boolean;
   error: string;
 }
 
 interface ListeningValue extends ListeningData {
   recordListen: (song: Song) => Promise<void>;
+  recordSearch: (query: string) => Promise<void>;
   saveMix: (mix: DailyMix) => Promise<void>;
   retryListening: () => void;
 }
 
 const emptyData = (uid: string): ListeningData => ({
-  uid, history: [], mixes: [], historyLoaded: false, mixesLoaded: false, historySynced: false, mixesSynced: false, error: "",
+  uid, history: [], mixes: [], searches: [], historyLoaded: false, mixesLoaded: false, searchesLoaded: false,
+  historySynced: false, mixesSynced: false, searchesSynced: false, error: "",
 });
 
 function isYouTubeSong(value: unknown): value is Song {
@@ -58,6 +69,15 @@ function storedSong(song: Song): Song {
     ...(song.thumbnail ? { thumbnail: song.thumbnail } : {}),
     ...(song.duration !== undefined ? { duration: song.duration } : {}),
   };
+}
+
+function isDailyPlaylist(value: unknown): value is DailyPlaylist {
+  if (!value || typeof value !== "object") return false;
+  const playlist = value as Partial<DailyPlaylist>;
+  return typeof playlist.name === "string" && !!playlist.name.trim() &&
+    Array.isArray(playlist.songs) && playlist.songs.length === 20 &&
+    playlist.songs.every((song) => isYouTubeSong(song) && typeof song.duration === "number" && song.duration > 0 && song.duration < 600) &&
+    new Set(playlist.songs.map((song) => song.id)).size === 20;
 }
 
 const ListeningContext = createContext<ListeningValue | null>(null);
@@ -87,11 +107,11 @@ export function ListeningProvider({ children }: { children: ReactNode }) {
         data: update(current.session === session ? current.data : emptyData(uid)),
       }));
     };
-    const fail = (error: FirestoreError) => {
-      console.error("Could not load listening data:", error);
+    const fail = (data: string) => (error: FirestoreError) => {
+      console.error(`Could not load ${data}:`, error);
       updateData((current) => ({
         ...current,
-        error: listeningErrorMessage(error),
+        error: listeningErrorMessage(error, data),
       }));
     };
     const unsubHistory = onSnapshot(collection(db, "users", uid, "listeningHistory"), { includeMetadataChanges: true }, (snapshot) => {
@@ -105,22 +125,36 @@ export function ListeningProvider({ children }: { children: ReactNode }) {
         }
       });
       history.sort((a, b) => b.playedAt - a.playedAt);
-      updateData((current) => ({ ...current, history, historyLoaded: true, historySynced: !snapshot.metadata.fromCache }));
-    }, fail);
+      updateData((current) => ({ ...current, history, historyLoaded: true, historySynced: !snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites }));
+    }, fail("Listening history"));
     const unsubMixes = onSnapshot(collection(db, "users", uid, "dailyMixes"), { includeMetadataChanges: true }, (snapshot) => {
       const mixes: DailyMix[] = [];
       snapshot.forEach((item) => {
         const value = item.data();
         if (Array.isArray(value.songs) && value.songs.every(isYouTubeSong) &&
-            Array.isArray(value.basedOn) && value.basedOn.every((name: unknown) => typeof name === "string")) {
-          mixes.push({ day: item.id, songs: value.songs, basedOn: value.basedOn });
+            Array.isArray(value.basedOn) && value.basedOn.every((name: unknown) => typeof name === "string") &&
+            (value.playlists === undefined || (Array.isArray(value.playlists) && value.playlists.length === 5 && value.playlists.every(isDailyPlaylist)))) {
+          mixes.push({ day: item.id, songs: value.songs, basedOn: value.basedOn, ...(value.playlists ? { playlists: value.playlists } : {}) });
         } else {
           console.warn("Skipping invalid daily mix:", item.id);
+          updateData((current) => ({ ...current, error: "Couldn't read a saved daily mix. Check your account data." }));
         }
       });
-      updateData((current) => ({ ...current, mixes, mixesLoaded: true, mixesSynced: !snapshot.metadata.fromCache }));
-    }, fail);
-    return () => { active = false; unsubHistory(); unsubMixes(); };
+      updateData((current) => ({ ...current, mixes, mixesLoaded: true, mixesSynced: !snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites }));
+    }, fail("Daily mixes"));
+    const unsubSearches = onSnapshot(doc(db, "users", uid, "recommendationData", "searches"), { includeMetadataChanges: true }, (snapshot) => {
+      const value: unknown = snapshot.data()?.queries;
+      if (snapshot.exists() && (!Array.isArray(value) || !value.every((query: unknown) => typeof query === "string"))) {
+        console.error("Invalid saved search history.");
+        updateData((current) => ({ ...current, error: "Couldn't read saved searches. Check your account data." }));
+        return;
+      }
+      updateData((current) => ({
+        ...current, searches: Array.isArray(value) ? value : [], searchesLoaded: true,
+        searchesSynced: !snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites,
+      }));
+    }, fail("Search history"));
+    return () => { active = false; unsubHistory(); unsubMixes(); unsubSearches(); };
   }, [uid, session]);
 
   const recordListen = useCallback(async (song: Song) => {
@@ -136,17 +170,44 @@ export function ListeningProvider({ children }: { children: ReactNode }) {
     }
   }, [uid, toast]);
 
+  const recordSearch = useCallback(async (query: string) => {
+    const text = query.trim();
+    if (!uid || !text) return;
+    const ref = doc(db, "users", uid, "recommendationData", "searches");
+    try {
+      await runTransaction(db, async (transaction) => {
+        const snapshot = await transaction.get(ref);
+        const existing: unknown = snapshot.data()?.queries;
+        if (snapshot.exists() && (!Array.isArray(existing) || !existing.every((item: unknown) => typeof item === "string"))) {
+          throw new Error("Invalid saved search history.");
+        }
+        const searches: string[] = Array.isArray(existing) ? existing : [];
+        transaction.set(ref, { queries: [text, ...searches.filter((item) => item.toLowerCase() !== text.toLowerCase())].slice(0, 10) });
+      });
+    } catch (error) {
+      console.error("Could not save search history:", error);
+      toast("Couldn't save this search for recommendations.");
+    }
+  }, [uid, toast]);
+
   const saveMix = useCallback(async (mix: DailyMix) => {
     if (!uid) throw new Error("Sign in to save a daily mix.");
     const ref = doc(db, "users", uid, "dailyMixes", mix.day);
     await runTransaction(db, async (transaction) => {
-      if (!(await transaction.get(ref)).exists()) {
-        transaction.set(ref, { songs: mix.songs.map(storedSong), basedOn: mix.basedOn });
+      const snapshot = await transaction.get(ref);
+      const playlists = mix.playlists?.map((playlist) => ({ name: playlist.name, songs: playlist.songs.map(storedSong) }));
+      if (!snapshot.exists()) {
+        transaction.set(ref, { songs: mix.songs.map(storedSong), basedOn: mix.basedOn, ...(playlists ? { playlists } : {}) });
+      } else if (playlists && snapshot.data().playlists === undefined) {
+        transaction.update(ref, { playlists });
+      } else if (snapshot.data().playlists !== undefined &&
+          (!Array.isArray(snapshot.data().playlists) || snapshot.data().playlists.length !== 5 || !snapshot.data().playlists.every(isDailyPlaylist))) {
+        throw new Error("Couldn't update an invalid saved daily mix.");
       }
     });
   }, [uid]);
 
   const visible = state.session === session ? state.data : emptyData(uid);
   const retryListening = useCallback(() => setRetry((value) => value + 1), []);
-  return <ListeningContext.Provider value={{ ...visible, recordListen, saveMix, retryListening }}>{children}</ListeningContext.Provider>;
+  return <ListeningContext.Provider value={{ ...visible, recordListen, recordSearch, saveMix, retryListening }}>{children}</ListeningContext.Provider>;
 }
