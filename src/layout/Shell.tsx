@@ -1,13 +1,16 @@
-import { useState } from "react";
-import type { FormEvent, ReactNode } from "react";
+import { useState, useSyncExternalStore } from "react";
+import type { ReactNode } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "@/features/auth";
 import { useLibrary } from "@/features/library";
 import { usePlayer } from "@/features/player";
 import { useIsDesktop } from "@/shared/hooks";
+import { useToast } from "@/shared/Toast";
 import { Art, LikeButton, SeekBar, SongSheet, VolumeSlider } from "@/features/music/parts";
+import { SearchBox } from "@/features/music/SearchBox";
+import { toggleFullscreen } from "./fullscreen";
 import {
-  ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, CompassIcon, HeadphonesIcon, HeartIcon, HomeIcon, LibraryIcon,
+  ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronUpIcon, CloseIcon, CompassIcon, ExitFullscreenIcon, FullscreenIcon, HeadphonesIcon, HeartIcon, HomeIcon, LibraryIcon,
   MoreIcon, NextIcon, PauseIcon, PlayIcon, PlusIcon, PrevIcon, QueueIcon, RepeatIcon, SearchIcon, ShareIcon,
   ShuffleIcon, UserIcon, VolumeIcon,
 } from "@/shared/icons";
@@ -36,14 +39,15 @@ function Transport({ size = "" }: { size?: string }) {
   );
 }
 
-function UpNext({ compact }: { compact?: boolean }) {
+export function UpNext({ compact }: { compact?: boolean }) {
   const { queue, index, jumpTo, removeFromQueue } = usePlayer();
+  const [expanded, setExpanded] = useState(false);
   const upcoming = queue.slice(index + 1);
   return (
     <div className={`upnext ${compact ? "compact" : ""}`}>
       <div className="upnext-head"><h3>Up next</h3><span className="muted">{upcoming.length ? `${upcoming.length} in queue` : ""}</span></div>
       {upcoming.length === 0 && <p className="muted small">Nothing queued. Use “···” on a song to add it.</p>}
-      {upcoming.map((s, i) => (
+      {(expanded ? upcoming : upcoming.slice(0, 1)).map((s, i) => (
         <div key={`${s.id}-${i}`} className="up-row" onClick={() => jumpTo(index + 1 + i)}>
           <Art song={s} />
           <span className="txt"><b>{s.title}</b><span>{s.artist}</span></span>
@@ -51,6 +55,8 @@ function UpNext({ compact }: { compact?: boolean }) {
             onClick={(e) => { e.stopPropagation(); removeFromQueue(index + 1 + i); }}><CloseIcon /></button>
         </div>
       ))}
+      {upcoming.length > 1 && <button className="pill ghost upnext-more" aria-expanded={expanded}
+        onClick={() => setExpanded((value) => !value)}>{expanded ? "View less" : "View more"}</button>}
     </div>
   );
 }
@@ -70,6 +76,25 @@ function TrackHeading() {
 }
 
 /* ================= DESKTOP ================= */
+function subscribeFullscreen(update: () => void) {
+  document.addEventListener("fullscreenchange", update);
+  return () => document.removeEventListener("fullscreenchange", update);
+}
+
+function FullscreenButton({ onlyWhenActive = false }: { onlyWhenActive?: boolean }) {
+  const active = useSyncExternalStore(subscribeFullscreen, () => !!document.fullscreenElement, () => false);
+  const toast = useToast();
+  if (onlyWhenActive && !active) return null;
+  const label = active ? "Exit full screen" : "Enter full screen";
+  return <button className="icon-btn" aria-label={label} title={label} onClick={async () => {
+    try { await toggleFullscreen(); }
+    catch (error) {
+      console.error("Could not change full-screen mode:", error);
+      toast("Full-screen mode is unavailable.");
+    }
+  }}>{active ? <ExitFullscreenIcon /> : <FullscreenIcon />}</button>;
+}
+
 function Sidebar() {
   const { playlists, liked } = useLibrary();
   const { createPlaylist } = useLibrary();
@@ -111,26 +136,27 @@ function Topbar() {
   const nav = useNavigate();
   const { user } = useAuth();
   const [q, setQ] = useState("");
-  const submit = (e: FormEvent) => { e.preventDefault(); if (q.trim()) nav(`/search?q=${encodeURIComponent(q.trim())}`); };
+  const submit = () => { if (q.trim()) nav(`/search?q=${encodeURIComponent(q.trim())}`); };
   const initial = (user?.displayName || user?.email || "").charAt(0).toUpperCase();
   return (
     <div className="topbar">
       <button className="icon-btn" aria-label="Back" onClick={() => nav(-1)}><ChevronLeftIcon /></button>
       <button className="icon-btn" aria-label="Forward" onClick={() => nav(1)}><ChevronRightIcon /></button>
-      <form className="searchbox" onSubmit={submit} role="search">
-        <SearchIcon />
-        <input type="search" placeholder="What do you want to listen to?" value={q} onChange={(e) => setQ(e.target.value)} />
-      </form>
+      <SearchBox value={q} onChange={setQ} onSubmit={submit} />
       <button className="avatar" aria-label="Account" onClick={() => nav("/account")}>{initial || <UserIcon />}</button>
     </div>
   );
 }
 
-function NowPlayingPanel({ onClose }: { onClose: () => void }) {
+function NowPlayingPanel({ onClose, onExpand }: { onClose: () => void; onExpand: () => void }) {
   const { current } = usePlayer();
   return (
     <aside className="np-panel">
-      <div className="np-head"><span>Now playing</span><button className="icon-btn" aria-label="Close panel" onClick={onClose}><CloseIcon /></button></div>
+      <div className="np-head"><span>Now playing</span><div className="row">
+        <button className="icon-btn" aria-label="Expand player" title="Expand player" aria-controls="full-player"
+          disabled={!current} onClick={onExpand}><ChevronUpIcon /></button>
+        <button className="icon-btn" aria-label="Close panel" onClick={onClose}><CloseIcon /></button>
+      </div></div>
       {current ? (
         <>
           <Art song={current} big className="np-art" />
@@ -142,15 +168,21 @@ function NowPlayingPanel({ onClose }: { onClose: () => void }) {
   );
 }
 
-function PlayerBar({ panelOpen, togglePanel }: { panelOpen: boolean; togglePanel: () => void }) {
+function PlayerBar({ panelOpen, togglePanel, expanded, toggleExpanded }: {
+  panelOpen: boolean; togglePanel: () => void; expanded: boolean; toggleExpanded: () => void;
+}) {
   const { current } = usePlayer();
   return (
-    <footer className="player-bar">
+    <footer className={`player-bar${expanded ? " expanded" : ""}`}>
       <div className="pb-left">
         {current && <><Art song={current} /><span className="txt"><b>{current.title}</b><span>{current.artist}</span></span><LikeButton song={current} /></>}
       </div>
       <div className="pb-center"><Transport /><SeekBar /></div>
       <div className="pb-right">
+        <FullscreenButton onlyWhenActive />
+        <button className="icon-btn" aria-label={expanded ? "Minimise player" : "Expand player"}
+          title={expanded ? "Minimise player" : "Expand player"} aria-controls="full-player" aria-expanded={expanded}
+          disabled={!current} onClick={toggleExpanded}>{expanded ? <ChevronDownIcon /> : <ChevronUpIcon />}</button>
         <button className={`icon-btn ${panelOpen ? "active" : ""}`} aria-label="Toggle now playing panel" onClick={togglePanel}><QueueIcon /></button>
         <VolumeIcon /><VolumeSlider />
       </div>
@@ -160,13 +192,36 @@ function PlayerBar({ panelOpen, togglePanel }: { panelOpen: boolean; togglePanel
 
 function DesktopShell({ children }: { children: ReactNode }) {
   const [panel, setPanel] = useState(true);
+  const [full, setFull] = useState(false);
+  const { current } = usePlayer();
   return (
     <div className={`d-app ${panel ? "with-panel" : ""}`}>
       <Sidebar />
       <main className="d-main"><Topbar /><div className="d-scroll">{children}</div></main>
-      {panel && <NowPlayingPanel onClose={() => setPanel(false)} />}
-      <PlayerBar panelOpen={panel} togglePanel={() => setPanel((p) => !p)} />
+      {panel && <NowPlayingPanel onClose={() => setPanel(false)} onExpand={() => setFull(true)} />}
+      <PlayerBar panelOpen={panel} togglePanel={() => setPanel((p) => !p)} expanded={full && !!current}
+        toggleExpanded={() => setFull((value) => !value)} />
+      <DesktopFullPlayer open={full && !!current} onClose={() => setFull(false)} />
     </div>
+  );
+}
+
+function DesktopFullPlayer({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { current, playing } = usePlayer();
+  return (
+    <section id="full-player" className={`desktop-full-player ${open ? "open" : ""}`} aria-label="Expanded now playing"
+      aria-hidden={!open} inert={!open}>
+      {current && <div className="desktop-full-backdrop" aria-hidden="true"><Art song={current} /></div>}
+      <header className="desktop-full-head">
+        <button className="icon-btn" aria-label="Minimise player" title="Minimise player" onClick={onClose}><ChevronDownIcon /></button>
+        <b>Now playing</b>
+        <FullscreenButton />
+      </header>
+      {current && <div className="desktop-full-content">
+        <div className={`cd-disc${playing ? " playing" : ""}`}><Art song={current} big className="cd-art" /></div>
+        <div className="desktop-full-title"><h2>{current.title}</h2><p>{current.artist}</p></div>
+      </div>}
+    </section>
   );
 }
 
@@ -179,7 +234,7 @@ function FullPlayer({ open, onClose }: { open: boolean; onClose: () => void }) {
     try { if (navigator.share) await navigator.share({ title: current.title, text: current.artist, url }); else await navigator.clipboard.writeText(url); } catch { /* cancelled */ }
   };
   return (
-    <section className={`full-player ${open ? "open" : ""}`} aria-hidden={!open} inert={!open}>
+    <section id="full-player" className={`full-player ${open ? "open" : ""}`} aria-hidden={!open} inert={!open}>
       <header className="fp-head">
         <button className="icon-btn" aria-label="Minimise player" onClick={onClose}><ChevronDownIcon /></button>
         <div className="grow"><b>Now playing</b></div>
@@ -203,12 +258,15 @@ function MiniPlayer({ onOpen }: { onOpen: () => void }) {
   const { current, time, duration } = usePlayer();
   if (!current) return null;
   return (
-    <div className="mini" onClick={onOpen} role="button" tabIndex={0} aria-label="Open player"
-      onKeyDown={(e) => { if (e.key === "Enter") onOpen(); }}>
-      <Art song={current} />
-      <span className="txt"><b>{current.title}</b><span>{current.artist}</span></span>
-      <span onClick={(e) => e.stopPropagation()}><LikeButton song={current} /></span>
-      <span onClick={(e) => e.stopPropagation()}><PlayPause size="sm" /></span>
+    <div className="mini">
+      <button className="mini-info" aria-label="Open player" aria-controls="full-player" onClick={onOpen}>
+        <Art song={current} />
+        <span className="txt"><b>{current.title}</b><span>{current.artist}</span></span>
+      </button>
+      <LikeButton song={current} />
+      <PlayPause size="sm" />
+      <button className="icon-btn" aria-label="Expand player" title="Expand player" aria-controls="full-player"
+        onClick={onOpen}><ChevronUpIcon /></button>
       <i className="mini-progress" style={{ width: `${duration ? (time / duration) * 100 : 0}%` }} />
     </div>
   );
@@ -228,7 +286,7 @@ function MobileShell({ children }: { children: ReactNode }) {
         <NavLink to="/library" className={tab}><LibraryIcon /><span>Library</span></NavLink>
         <NavLink to="/account" className={tab}><UserIcon /><span>Account</span></NavLink>
       </nav>
-      <FullPlayer open={full} onClose={() => setFull(false)} />
+      <FullPlayer open={full && !!current} onClose={() => setFull(false)} />
     </div>
   );
 }

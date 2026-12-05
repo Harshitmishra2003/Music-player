@@ -1,16 +1,19 @@
-import { useEffect, useRef, useState } from "react";
-import type { CSSProperties, FormEvent, ReactNode } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties, ReactNode } from "react";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useAuth } from "@/features/auth";
 import { useLibrary } from "@/features/library";
-import { usePlayer } from "@/features/player";
+import { STREAM_QUALITIES, usePlayer } from "@/features/player";
+import type { StreamQuality } from "@/features/player";
 import { useIsDesktop } from "@/shared/hooks";
 import { localDay, useListening } from "@/features/history";
-import { hasYouTubeKey, searchSongs, trendingSongs } from "@/features/music/youtube";
-import { dailyRecommendations, mixSeeds } from "@/features/music/dailyMix";
+import { hasYouTubeKey, searchSongs, searchSongsPage, trendingSongs } from "@/features/music/youtube";
+import { longSongsLast, personalizedPlaylists, pickPlaylists, recommendationQueries, shortSongs, uniqueSongs } from "@/features/music/dailyMix";
+import { SearchBox } from "@/features/music/SearchBox";
+import { ScrollRail } from "@/features/music/ScrollRail";
 import type { Song } from "@/shared/types";
 import { Art, Card, TrackList } from "@/features/music/parts";
-import { HeartIcon, PauseIcon, PlayIcon, SearchIcon, ShuffleIcon, TrashIcon, UploadIcon } from "@/shared/icons";
+import { HeartIcon, PauseIcon, PlayIcon, PlusIcon, ShuffleIcon, TrashIcon, UploadIcon } from "@/shared/icons";
 
 const LOCAL_SOURCE = { id: "local", name: "On this device" };
 
@@ -19,7 +22,7 @@ function useSongs(load: () => Promise<Song[]>, deps: unknown[]) {
   const [state, setState] = useState<{ songs: Song[]; loading: boolean; error: string }>({ songs: [], loading: true, error: "" });
   useEffect(() => {
     let live = true;
-    setState((s) => ({ ...s, loading: true, error: "" }));
+    setState((s) => ({ ...s, loading: true, error: "" })); // eslint-disable-line react-hooks/set-state-in-effect
     load()
       .then((songs) => live && setState({ songs, loading: false, error: "" }))
       .catch((e: Error) => live && setState({ songs: [], loading: false, error: e.message }));
@@ -62,6 +65,62 @@ function AddFilesButton({ children }: { children: ReactNode }) {
   );
 }
 
+interface Recommendation {
+  id: string;
+  name: string;
+  songs: Song[];
+}
+
+function isRecommendation(value: unknown): value is Recommendation {
+  if (!value || typeof value !== "object" || !("id" in value) || !("name" in value) || !("songs" in value)) return false;
+  return typeof value.id === "string" && typeof value.name === "string" &&
+    Array.isArray(value.songs) && value.songs.length > 0 && value.songs.every((song: unknown) =>
+      !!song && typeof song === "object" && "id" in song && typeof song.id === "string" &&
+      "title" in song && typeof song.title === "string" && "artist" in song && typeof song.artist === "string" &&
+      "source" in song && song.source === "youtube" && "videoId" in song && typeof song.videoId === "string" &&
+      (!("duration" in song) || song.duration === undefined || typeof song.duration === "number"));
+}
+
+function SaveRecommendation({ name, songs }: Recommendation) {
+  const { savePlaylist } = useLibrary();
+  const [saving, setSaving] = useState(false);
+  return (
+    <button className="icon-btn round" aria-label={`Add ${name} to your playlists`}
+      title={saving ? "Saving..." : "Add to your playlists"} disabled={saving} onClick={async () => {
+        setSaving(true);
+        try { await savePlaylist(name, songs); } finally { setSaving(false); }
+      }}><PlusIcon /></button>
+  );
+}
+
+export function RecommendedPlaylist({ name, songs, id }: Recommendation) {
+  const { playQueue } = usePlayer();
+  const recommendation = { name, songs, id };
+  return (
+    <div className="recommended-playlist">
+      <Link className="home-pick" to="/recommended-playlist" state={recommendation}>
+        <Art song={songs[0]} /><span className="txt"><b>{name}</b><span>{songs.length} songs</span></span>
+      </Link>
+      <div className="recommendation-actions">
+        <button className="play-btn sm" aria-label={`Play ${name}`} onClick={() => playQueue(songs, 0, { id, name })}><PlayIcon /></button>
+        <SaveRecommendation {...recommendation} />
+      </div>
+    </div>
+  );
+}
+
+export function HistoryList({ songs, day }: { songs: Song[]; day: string }) {
+  const [limit, setLimit] = useState(5);
+  return (
+    <>
+      <div className="history-scroll" role="region" aria-label="Listening history" tabIndex={0}>
+        <TrackList songs={songs.slice(0, limit)} source={{ id: `history:${day}`, name: `Listening history · ${day}` }} empty="No qualifying listens on this day yet." />
+      </div>
+      {limit < songs.length && <button className="pill ghost history-more" onClick={() => setLimit((value) => value + 5)}>View more</button>}
+    </>
+  );
+}
+
 const greeting = () => {
   const h = new Date().getHours();
   return h < 5 ? "Still up?" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
@@ -70,13 +129,14 @@ const greeting = () => {
 /* ---------- Home ---------- */
 export function HomeView() {
   const { user } = useAuth();
-  const { playlists, liked } = useLibrary();
-  const { uid, history, mixes, historyLoaded, mixesLoaded, historySynced, mixesSynced, error: historyError, saveMix, retryListening } = useListening();
+  const { playlists, liked, libraryLoaded, librarySynced, libraryError, retryLibrary } = useLibrary();
+  const { uid, history, mixes, searches, historyLoaded, mixesLoaded, searchesLoaded, historySynced, mixesSynced, searchesSynced, error: historyError, saveMix, retryListening } = useListening();
   const { playQueue } = usePlayer();
   const nav = useNavigate();
-  const trending = useSongs(() => (hasYouTubeKey ? trendingSongs() : Promise.resolve([])), []);
   const first = user?.displayName?.split(" ")[0];
   const [today, setToday] = useState(() => localDay(new Date()));
+  const trending = useSongs(() => (hasYouTubeKey ? trendingSongs() : Promise.resolve([])), [today]);
+  const [trendingLimit, setTrendingLimit] = useState(10);
   const [selectedDay, setSelectedDay] = useState(today);
   const [retry, setRetry] = useState(0);
   const [generationError, setGenerationError] = useState({ key: "", message: "" });
@@ -107,16 +167,23 @@ export function HomeView() {
   }, []);
 
   const todayMix = mixes.find((mix) => mix.day === today);
+  const queries = useMemo(() => {
+    const current = recommendationQueries(today, history, liked?.songs ?? [],
+      playlists.flatMap((playlist) => playlist.songs), searches);
+    return current.length ? current : (todayMix?.basedOn ?? []).filter((name) => name.trim()).slice(0, 5);
+  }, [today, history, liked, playlists, searches, todayMix]);
+  const readyForMix = historySynced && mixesSynced && searchesSynced && librarySynced && !historyError && !libraryError;
   useEffect(() => {
     const key = `${uid}:${today}:${retry}`;
-    if (!uid || !hasYouTubeKey || !historySynced || !mixesSynced || historyError || todayMix || !history.length || generationError.key === key) return;
+    if (!uid || !hasYouTubeKey || !readyForMix || todayMix?.playlists || !queries.length || generationError.key === key) return;
     if (pendingMix.current?.key !== key) {
-      const seeds = mixSeeds(history);
-      const promise = Promise.all(seeds.map((song) => searchSongs(`${song.artist || song.title} music`)))
+      const promise = Promise.all(queries.map((query) => searchSongs(`${query} music`)))
         .then(async (groups) => {
-          const songs = dailyRecommendations(today, groups, history);
-          if (!songs.length) throw new Error("No new recommendations found. Try again later.");
-          await saveMix({ day: today, songs, basedOn: seeds.map((song) => song.artist || song.title) });
+          const recommendations = personalizedPlaylists(today, queries, groups, history);
+          if (recommendations.length !== 5) throw new Error("Not enough distinct short songs found for five playlists. Listen, like or search for more music, then try again.");
+          await saveMix({
+            day: today, songs: recommendations[0].songs, basedOn: queries, playlists: recommendations,
+          });
         });
       pendingMix.current = { key, promise };
     }
@@ -129,20 +196,22 @@ export function HomeView() {
       if (pendingMix.current === pending) pendingMix.current = null;
     });
     return () => { active = false; };
-  }, [uid, today, retry, historySynced, mixesSynced, historyError, todayMix, history, saveMix, generationError.key]);
+  }, [uid, today, retry, readyForMix, todayMix, queries, history, saveMix, generationError.key]);
 
   const dates = Array.from(new Set([today, ...mixes.map((mix) => mix.day), ...history.map((entry) => entry.day)])).sort().reverse();
   const day = dates.includes(selectedDay) ? selectedDay : today;
   const mix = mixes.find((item) => item.day === day);
-  const listened = history.filter((entry) => entry.day === day).map((entry) => entry.song);
+  const listened = uniqueSongs(history.filter((entry) => entry.day === day).map((entry) => entry.song));
   const mixSource = { id: `daily:${day}`, name: `Daily mix · ${day}` };
+  const mixSongs = shortSongs(mix?.songs ?? []).slice(0, 10);
   const mixError = day === today && generationError.key === `${uid}:${today}:${retry}` ? generationError.message : "";
   const retryingListening = !!listeningRetry && listeningRetry.uid === uid &&
-    (!listeningRetry.minimumElapsed || (!historyError && (!historyLoaded || !mixesLoaded)));
+    (!listeningRetry.minimumElapsed || (!historyError && (!historyLoaded || !mixesLoaded || !searchesLoaded)));
   const displayedHistoryError = retryingListening ? listeningRetry.error : historyError;
-  const waitingForMix = day === today && !!uid && hasYouTubeKey && historySynced && mixesSynced && !historyError && !todayMix && history.length > 0 && !mixError;
-  const fallback = day === today && !mix && !history.length && !displayedHistoryError;
-  const picks = mix ? mix.songs.slice(0, 4) : fallback ? trending.songs.slice(0, 4) : [];
+  const waitingForMix = day === today && !!uid && hasYouTubeKey && readyForMix && !todayMix?.playlists && queries.length > 0 && !mixError;
+  const fallback = day === today && !mix && !queries.length && !displayedHistoryError && !libraryError && (!uid || readyForMix);
+  const picks = pickPlaylists([...mixSongs, ...(day === today ? trending.songs : [])], day);
+  const trendingTracks = longSongsLast(trending.songs);
 
   return (
     <div className="view home-view">
@@ -173,56 +242,59 @@ export function HomeView() {
           {retryingListening ? "Checking..." : "Try again"}
         </button>
       </div>}
-      {user && !displayedHistoryError && historyLoaded && mixesLoaded && (!historySynced || !mixesSynced) &&
-        <div className="notice">Showing cached listening data. Connect to sync your history and generate a daily mix.</div>}
+      {user && libraryError && <div className="notice error" aria-live="polite">
+        <span>{libraryError}</span><button className="pill ghost" onClick={retryLibrary}>Try again</button>
+      </div>}
+      {user && !displayedHistoryError && !libraryError && historyLoaded && mixesLoaded && searchesLoaded && libraryLoaded && !readyForMix &&
+        <div className="notice">Showing cached data. Connect to sync your activity and generate a daily mix.</div>}
 
       {hasYouTubeKey && (
         <section className="home-section">
           <div className="home-section-head"><div><p className="eyebrow">{day === today ? "TODAY" : day}</p><h2>Top picks for the day</h2></div></div>
-          {user && !displayedHistoryError && (!historyLoaded || !mixesLoaded || waitingForMix) ? <Skeleton /> :
-            mixError ? <div className="notice error"><span>{mixError}</span><button className="pill ghost" onClick={() => setRetry((value) => value + 1)}>Try again</button></div> :
-            fallback && trending.loading ? <Skeleton /> :
-            fallback && trending.error ? <div className="notice error">{trending.error}</div> :
-            picks.length ? <div className="home-picks">
-              {picks.map((song, index) => <button key={song.id} className="home-pick" onClick={() => playQueue(mix?.songs ?? trending.songs, index, mix ? mixSource : { id: "trending", name: "Trending music" })}>
-                <Art song={song} /><span className="txt"><b>{song.title}</b><span>{song.artist}</span></span><PlayIcon />
-              </button>)}
-            </div> : <p className="empty">No picks were saved for this day.</p>}
+          {mixError && <div className="notice error"><span>{mixError}</span><button className="pill ghost" onClick={() => setRetry((value) => value + 1)}>Try again</button></div>}
+          {user && !displayedHistoryError && !libraryError && (!historyLoaded || !mixesLoaded || !searchesLoaded || !libraryLoaded || waitingForMix) ? <Skeleton /> :
+            day === today && trending.loading ? <Skeleton /> :
+            day === today && trending.error && !picks.length ? <div className="notice error">{trending.error}</div> :
+            picks.length ? <ScrollRail className="recommendations-rail" label="Top picks for the day">
+              {picks.map((songs, index) => <RecommendedPlaylist key={index} songs={songs} name={`Daily picks ${index + 1} · ${day}`} id={`picks:${day}:${index}`} />)}
+            </ScrollRail> : <p className="empty">Not enough songs under 10 minutes are available for these playlists.</p>}
           {fallback && !trending.loading && <p className="muted small home-hint">{user
-            ? "Trending picks for now. Listen to a streamed song for 30 seconds to start your daily mix."
-            : "Trending picks for now. Sign in and listen to create your daily mix."}</p>}
+            ? "Trending picks for now. Listen, like, search or save songs to start your daily mix."
+            : "Trending picks for now. Sign in to create your daily mix."}</p>}
         </section>
       )}
 
       {user && (
         <section className="home-section">
           <div className="home-section-head">
-            <div><p className="eyebrow">YOUR DAILY MIX</p><h2>{first ? `Made for ${first}` : "Made for you"}</h2>
-              <p className="muted small">{mix?.basedOn.length ? `Inspired by ${mix.basedOn.join(" & ")}` : "A new mix based on your listening."}</p></div>
-            {mix && mix.songs.length > 0 && <button className="pill" onClick={() => playQueue(mix.songs, 0, mixSource)}><PlayIcon /> Play mix</button>}
+            <div><p className="eyebrow">YOUR DAILY MIXES</p><h2>{first ? `Made for ${first}` : "Made for you"}</h2>
+              <p className="muted small">Playlists inspired by your listening, likes, playlists and searches.</p></div>
           </div>
-          {!displayedHistoryError && (!historyLoaded || !mixesLoaded || waitingForMix) ? <Skeleton /> :
-            mix ? <div className="home-rail">{mix.songs.map((song, index) => (
-              <Card key={song.id} song={song} title={song.title} sub={song.artist} onClick={() => playQueue(mix.songs, index, mixSource)} />
-            ))}</div> :
-            <p className="empty">{mixError ? "Your mix could not be generated." : day === today ? "Listen to streamed songs to create your first mix." : "No mix was generated on this day."}</p>}
+          {!displayedHistoryError && !libraryError && (!historyLoaded || !mixesLoaded || !searchesLoaded || !libraryLoaded || waitingForMix) ? <Skeleton /> :
+            mix?.playlists ? <ScrollRail className="recommendations-rail" label="Made for you">{mix.playlists.map((playlist, index) =>
+              <RecommendedPlaylist key={index} name={playlist.name} songs={playlist.songs} id={`${mixSource.id}:${index}`} />)}</ScrollRail> :
+            mix && mixSongs.length >= 10 ? <ScrollRail className="recommendations-rail" label="Made for you"><RecommendedPlaylist name={`Made for you · ${day}`} songs={mixSongs} id={mixSource.id} /></ScrollRail> :
+            mix ? <p className="empty">Not enough songs under 10 minutes are available for this mix.</p> :
+            <p className="empty">{mixError ? "Your mix could not be generated." : displayedHistoryError || libraryError
+              ? "Your activity is unavailable. Try again above."
+              : day === today ? "Listen, like, search or save songs to create your first mix." : "No mix was generated on this day."}</p>}
         </section>
       )}
 
       {user && (
         <section className="home-section">
           <div className="home-section-head"><div><p className="eyebrow">YOUR HISTORY</p><h2>Listened {day === today ? "today" : `on ${day}`}</h2></div></div>
-          {historyLoaded ? <TrackList songs={listened} source={{ id: `history:${day}`, name: `Listening history · ${day}` }} empty="No qualifying listens on this day yet." /> : !displayedHistoryError && <Skeleton />}
+          {historyLoaded ? <HistoryList key={day} songs={listened} day={day} /> : !displayedHistoryError && <Skeleton />}
         </section>
       )}
 
       {user && (liked || playlists.length > 0) && (
         <section className="home-section">
           <div className="home-section-head"><h2>Your library</h2><Link to="/library">View library</Link></div>
-          <div className="home-rail">
+          <ScrollRail className="home-rail" label="Your library">
             {liked && <Card title="Liked songs" sub={`${liked.songs.length} songs`} song={liked.songs[0]} onClick={() => nav("/playlist/liked")} />}
             {playlists.map((list) => <Card key={list.id} title={list.name} sub={`${list.songs.length} songs`} song={list.songs[0]} onClick={() => nav(`/playlist/${list.id}`)} />)}
-          </div>
+          </ScrollRail>
         </section>
       )}
 
@@ -230,10 +302,10 @@ export function HomeView() {
         <section className="home-section">
           <div className="home-section-head"><div><p className="eyebrow">DISCOVER</p><h2>Trending music</h2></div></div>
           {trending.loading ? <Skeleton /> : trending.error ? <div className="notice error">{trending.error}</div> :
-            <div className="home-rail">{trending.songs.map((song, index) => (
+            <><ScrollRail className="home-rail" label="Trending music">{trendingTracks.slice(0, trendingLimit).map((song, index) => (
               <Card key={song.id} song={song} title={song.title} sub={song.artist}
-                onClick={() => playQueue(trending.songs, index, { id: "trending", name: "Trending music" })} />
-            ))}</div>}
+                onClick={() => playQueue(trendingTracks, index, { id: "trending", name: "Trending music" })} />
+            ))}</ScrollRail>{trendingLimit < trendingTracks.length && <button className="pill ghost" onClick={() => setTrendingLimit((limit) => limit + 10)}>View more</button>}</>}
         </section>
       )}
 
@@ -245,33 +317,104 @@ export function HomeView() {
   );
 }
 
+export function RecommendedPlaylistView() {
+  const { state } = useLocation();
+  const { current, playing, source, toggle, playQueue } = usePlayer();
+  if (!isRecommendation(state)) {
+    return <div className="view"><div className="empty">This recommendation is unavailable. <Link to="/">Return to Home</Link></div></div>;
+  }
+  const { id, name, songs } = state;
+  const here = source.id === id && !!current;
+  const total = songs.reduce((sum, song) => sum + (song.duration ?? 0), 0);
+  return (
+    <div className="view">
+      <div className="hero">
+        <Art song={songs[0]} big className="hero-art" />
+        <div className="hero-text">
+          <span className="eyebrow">Recommended playlist</span>
+          <h1>{name}</h1>
+          <p className="muted">{songs.length} songs{total ? ` · ${Math.round(total / 60)} min` : ""}</p>
+        </div>
+      </div>
+      <div className="actions">
+        <button className="pill big" onClick={() => { if (here) toggle(); else playQueue(songs, 0, { id, name }); }}>
+          {here && playing ? <><PauseIcon /> Pause</> : <><PlayIcon /> Play all</>}
+        </button>
+        <SaveRecommendation {...state} />
+      </div>
+      <TrackList songs={songs} source={{ id, name }} />
+    </div>
+  );
+}
+
 /* ---------- Search ---------- */
+function SearchResults({ query }: { query: string }) {
+  const [songs, setSongs] = useState<Song[]>([]);
+  const [nextPage, setNextPage] = useState<string | undefined>();
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
+  const active = useRef(true);
+
+  useEffect(() => {
+    active.current = true;
+    searchSongsPage(query).then((page) => {
+      if (active.current) { setSongs(page.songs); setNextPage(page.nextPageToken); setLoading(false); }
+    }).catch((reason: unknown) => {
+      if (active.current) { setError(reason instanceof Error ? reason.message : "Couldn't load search results."); setLoading(false); }
+    });
+    return () => { active.current = false; };
+  }, [query, retry]);
+
+  const more = async () => {
+    if (!nextPage || loading) return;
+    setLoading(true);
+    setError("");
+    try {
+      const page = await searchSongsPage(query, nextPage);
+      if (active.current) {
+        setSongs((previous) => uniqueSongs([...previous, ...page.songs]));
+        setNextPage(page.nextPageToken);
+      }
+    } catch (reason) {
+      if (active.current) setError(reason instanceof Error ? reason.message : "Couldn't load more results.");
+    } finally {
+      if (active.current) setLoading(false);
+    }
+  };
+  const ordered = longSongsLast(songs);
+  return (
+    <>
+      {songs.length > 0 && <TrackList songs={ordered} source={{ id: `search:${query}`, name: `Search “${query}”` }} />}
+      {loading && <Skeleton />}
+      {error && <div className="notice error">{error}</div>}
+      {error && !songs.length && <button className="pill ghost" onClick={() => {
+        setError(""); setLoading(true); setRetry((value) => value + 1);
+      }}>Try again</button>}
+      {!loading && !error && !songs.length && <div className="empty">No songs found. Try another search.</div>}
+      {nextPage && <button className="pill ghost" disabled={loading} onClick={more}>View more</button>}
+    </>
+  );
+}
+
 export function SearchView() {
   const [params, setParams] = useSearchParams();
   const q = (params.get("q") ?? "").trim();
   const isDesktop = useIsDesktop();
   const [text, setText] = useState(q);
-  useEffect(() => setText(q), [q]);
+  useEffect(() => setText(q), [q]); // eslint-disable-line react-hooks/set-state-in-effect
 
-  const res = useSongs(() => (q && hasYouTubeKey ? searchSongs(q) : Promise.resolve([])), [q]);
-  const submit = (e: FormEvent) => { e.preventDefault(); setParams(text.trim() ? { q: text.trim() } : {}); };
+  const submit = () => { setParams(text.trim() ? { q: text.trim() } : {}); };
 
   return (
     <div className="view">
       {!isDesktop && (
-        <form className="searchbox" onSubmit={submit} role="search">
-          <SearchIcon />
-          <input type="search" placeholder="What do you want to listen to?" value={text} onChange={(e) => setText(e.target.value)} />
-        </form>
+        <SearchBox value={text} onChange={setText} onSubmit={submit} />
       )}
       <header className="view-head"><h1>{q ? `Results for “${q}”` : "Search"}</h1></header>
       {!hasYouTubeKey ? <KeyMissing /> : !q ? (
         <div className="empty">Search songs, artists or albums.</div>
-      ) : res.loading ? <Skeleton /> : res.error ? (
-        <div className="notice error">{res.error}</div>
-      ) : (
-        <TrackList songs={res.songs} source={{ id: `search:${q}`, name: `Search “${q}”` }} empty="No songs found. Try another search." />
-      )}
+      ) : <SearchResults key={q} query={q} />}
     </div>
   );
 }
@@ -382,11 +525,18 @@ export function PlaylistView() {
 }
 
 /* ---------- Account ---------- */
+const qualityCards: Record<StreamQuality, { label: string; description: string }> = {
+  auto: { label: "Auto", description: "Adapts to your connection" },
+  low: { label: "Low", description: "Saves data" },
+  medium: { label: "Medium", description: "Balanced" },
+  high: { label: "High", description: "Best sound" },
+};
+
 export function AccountView() {
   const { user, logout } = useAuth();
   const { lists } = useLibrary();
   const {
-    current, audioPreset, balance, playbackSpeed, enhancementEnabled, autoplay,
+    current, audioPreset, balance, playbackSpeed, enhancementEnabled, autoplay, streamQuality,
     setAudioPreset, setBalance, setPlaybackSpeed, setEnhancementEnabled, toggleAutoplay,
   } = usePlayer();
   const presets: { id: "flat" | "bass" | "vocal" | "treble"; label: string; description: string }[] = [
@@ -422,6 +572,23 @@ export function AccountView() {
           <button className={`switch ${autoplay ? "on" : ""}`} role="switch" aria-checked={autoplay}
             aria-label="Autoplay next song" onClick={toggleAutoplay}><span /></button>
         </div>
+      </section>
+      <section className="audio-settings">
+        <h2 id="stream-quality-heading">Streaming quality</h2>
+        <p>Streaming quality controls are temporarily unavailable. YouTube controls quality automatically in the embedded player.</p>
+        <div className="preset-grid" role="radiogroup" aria-labelledby="stream-quality-heading">
+          {STREAM_QUALITIES.map((quality) => (
+            <button type="button" key={quality}
+              className={`preset-card ${streamQuality === quality ? "active" : ""}`}
+              role="radio" aria-checked={streamQuality === quality}
+              disabled
+            >
+              <b>{qualityCards[quality].label}</b>
+              <span>{qualityCards[quality].description}</span>
+            </button>
+          ))}
+        </div>
+        <p className="muted small">Your saved preference is shown, but does not control streamed quality.</p>
       </section>
       <section className="audio-settings">
         <p className="muted small">EQ and balance work with files added from your device, not streamed songs.</p>

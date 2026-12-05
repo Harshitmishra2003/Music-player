@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 
 type ToastFn = (message: string) => void;
 const ToastContext = createContext<ToastFn>(() => {});
+// eslint-disable-next-line react-refresh/only-export-components
 export const useToast = () => useContext(ToastContext);
 
 export function ToastProvider({ children }: { children: ReactNode }) {
