@@ -6,13 +6,13 @@ import { useLibrary } from "@/features/library";
 import { usePlayer } from "@/features/player";
 import { useIsDesktop } from "@/shared/hooks";
 import { useToast } from "@/shared/Toast";
-import { Art, LikeButton, SeekBar, SongSheet, VolumeSlider } from "@/features/music/parts";
+import { Art, LikeButton, SeekBar, SongSheet, VolumeButton, VolumeSlider } from "@/features/music/parts";
 import { SearchBox } from "@/features/music/SearchBox";
 import { toggleFullscreen } from "./fullscreen";
 import {
   ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronUpIcon, CloseIcon, CompassIcon, ExitFullscreenIcon, FullscreenIcon, HeadphonesIcon, HeartIcon, HomeIcon, LibraryIcon,
   MoreIcon, NextIcon, PauseIcon, PlayIcon, PlusIcon, PrevIcon, QueueIcon, RepeatIcon, SearchIcon, ShareIcon,
-  ShuffleIcon, UserIcon, VolumeIcon,
+  ShuffleIcon, UserIcon,
 } from "@/shared/icons";
 
 /* ================= shared player pieces ================= */
@@ -184,7 +184,7 @@ function PlayerBar({ panelOpen, togglePanel, expanded, toggleExpanded }: {
           title={expanded ? "Minimise player" : "Expand player"} aria-controls="full-player" aria-expanded={expanded}
           disabled={!current} onClick={toggleExpanded}>{expanded ? <ChevronDownIcon /> : <ChevronUpIcon />}</button>
         <button className={`icon-btn ${panelOpen ? "active" : ""}`} aria-label="Toggle now playing panel" onClick={togglePanel}><QueueIcon /></button>
-        <VolumeIcon /><VolumeSlider />
+        <VolumeButton /><VolumeSlider />
       </div>
     </footer>
   );

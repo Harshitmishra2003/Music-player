@@ -47,6 +47,9 @@ const normalise = (s: Partial<Song> & { src?: string }, i: number): Song => ({
   src: s.src,
   thumbnail: s.thumbnail,
   duration: s.duration,
+  description: s.description,
+  language: s.language,
+  kind: s.kind,
 });
 
 export function LibraryProvider({ children }: { children: ReactNode }) {

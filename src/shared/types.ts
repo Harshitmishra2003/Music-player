@@ -10,6 +10,26 @@ export interface Song {
   thumbnail?: string;
   /** Seconds, when known. */
   duration?: number;
+  description?: string;
+  language?: string;
+  kind?: "song" | "short";
+}
+
+export type LanguageCode = string;
+
+export interface Singer {
+  id: string;
+  name: string;
+  language: LanguageCode;
+  thumbnail?: string;
+  channelId?: string;
+}
+
+export interface UserPreferences {
+  languages: LanguageCode[];
+  singers: Singer[];
+  onboardingDone: boolean;
+  updatedAt: number;
 }
 
 export interface Playlist {

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import { addDoc, collection, doc, onSnapshot, runTransaction } from "firebase/firestore";
+import { collection, doc, limit, onSnapshot, orderBy, query, runTransaction, Timestamp } from "firebase/firestore";
 import type { FirestoreError } from "firebase/firestore";
 import { useAuth } from "@/features/auth";
 import { db } from "@/services/firebase";
@@ -14,6 +14,7 @@ export interface ListeningEntry {
   day: string;
   playedAt: number;
   song: Song;
+  expiresAt?: Timestamp;
 }
 
 export interface DailyMix {
@@ -43,7 +44,7 @@ interface ListeningData {
 }
 
 interface ListeningValue extends ListeningData {
-  recordListen: (song: Song) => Promise<void>;
+  recordListen: (song: Song, sourceId?: string) => Promise<void>;
   recordSearch: (query: string) => Promise<void>;
   saveMix: (mix: DailyMix) => Promise<void>;
   retryListening: () => void;
@@ -68,6 +69,9 @@ function storedSong(song: Song): Song {
     ...(song.videoId ? { videoId: song.videoId } : {}),
     ...(song.thumbnail ? { thumbnail: song.thumbnail } : {}),
     ...(song.duration !== undefined ? { duration: song.duration } : {}),
+    ...(song.description ? { description: song.description } : {}),
+    ...(song.language ? { language: song.language } : {}),
+    ...(song.kind ? { kind: song.kind } : {}),
   };
 }
 
@@ -114,7 +118,8 @@ export function ListeningProvider({ children }: { children: ReactNode }) {
         error: listeningErrorMessage(error, data),
       }));
     };
-    const unsubHistory = onSnapshot(collection(db, "users", uid, "listeningHistory"), { includeMetadataChanges: true }, (snapshot) => {
+    const historyQuery = query(collection(db, "users", uid, "listeningHistory"), orderBy("playedAt", "desc"), limit(30));
+    const unsubHistory = onSnapshot(historyQuery, { includeMetadataChanges: true }, (snapshot) => {
       const history: ListeningEntry[] = [];
       snapshot.forEach((item) => {
         const value = item.data();
@@ -127,19 +132,20 @@ export function ListeningProvider({ children }: { children: ReactNode }) {
       history.sort((a, b) => b.playedAt - a.playedAt);
       updateData((current) => ({ ...current, history, historyLoaded: true, historySynced: !snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites }));
     }, fail("Listening history"));
-    const unsubMixes = onSnapshot(collection(db, "users", uid, "dailyMixes"), { includeMetadataChanges: true }, (snapshot) => {
+    const today = localDay(new Date());
+    const unsubMixes = onSnapshot(doc(db, "users", uid, "dailyMixes", today), { includeMetadataChanges: true }, (snapshot) => {
       const mixes: DailyMix[] = [];
-      snapshot.forEach((item) => {
-        const value = item.data();
+      if (snapshot.exists()) {
+        const value = snapshot.data();
         if (Array.isArray(value.songs) && value.songs.every(isYouTubeSong) &&
             Array.isArray(value.basedOn) && value.basedOn.every((name: unknown) => typeof name === "string") &&
             (value.playlists === undefined || (Array.isArray(value.playlists) && value.playlists.length === 5 && value.playlists.every(isDailyPlaylist)))) {
-          mixes.push({ day: item.id, songs: value.songs, basedOn: value.basedOn, ...(value.playlists ? { playlists: value.playlists } : {}) });
+          mixes.push({ day: snapshot.id, songs: value.songs, basedOn: value.basedOn, ...(value.playlists ? { playlists: value.playlists } : {}) });
         } else {
-          console.warn("Skipping invalid daily mix:", item.id);
+          console.warn("Skipping invalid daily mix:", snapshot.id);
           updateData((current) => ({ ...current, error: "Couldn't read a saved daily mix. Check your account data." }));
         }
-      });
+      }
       updateData((current) => ({ ...current, mixes, mixesLoaded: true, mixesSynced: !snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites }));
     }, fail("Daily mixes"));
     const unsubSearches = onSnapshot(doc(db, "users", uid, "recommendationData", "searches"), { includeMetadataChanges: true }, (snapshot) => {
@@ -161,8 +167,13 @@ export function ListeningProvider({ children }: { children: ReactNode }) {
     if (!uid || !isYouTubeSong(song)) return;
     const playedAt = Date.now();
     try {
-      await addDoc(collection(db, "users", uid, "listeningHistory"), {
-        song: storedSong(song), playedAt, day: localDay(new Date(playedAt)),
+      const songId = song.id.replace(/[^a-zA-Z0-9_-]/g, "_");
+      const ref = doc(db, "users", uid, "listeningHistory", songId);
+      await runTransaction(db, async (transaction) => {
+        transaction.set(ref, {
+          song: storedSong(song), playedAt, day: localDay(new Date(playedAt)),
+          expiresAt: Timestamp.fromMillis(playedAt + 15 * 24 * 60 * 60_000),
+        });
       });
     } catch (error) {
       console.error("Could not save listening history:", error);

@@ -1,4 +1,4 @@
-import type { Song } from "@/shared/types";
+import type { Singer, Song } from "@/shared/types";
 import { localDay } from "@/features/history/day";
 import { uniqueSongs } from "./dailyMix";
 
@@ -62,6 +62,7 @@ interface VideoItem {
   id: string;
   snippet: {
     title: string; channelTitle: string; description?: string; categoryId?: string; liveBroadcastContent?: string;
+    publishedAt?: string; tags?: string[];
     thumbnails?: { medium?: { url: string } };
   };
   contentDetails?: { duration: string };
@@ -69,6 +70,17 @@ interface VideoItem {
 }
 
 function toSong(v: VideoItem): Song {
+  const rawDescription = v.snippet.description ?? "";
+  const meaningful = rawDescription
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/[#]\S+/g, "")
+    .split(/\n+/)
+    .map((line) => line.replace(/^\s*(?:[-•]\s*)?/, "").trim())
+    .find((line) => line && !/Provided to YouTube|Auto-generated|^\d{1,2}:\d{2}/i.test(line)) ?? "";
+  const year = v.snippet.publishedAt ? new Date(v.snippet.publishedAt).getFullYear() : undefined;
+  const description = (meaningful || `${decode(v.snippet.channelTitle).replace(/\s*-\s*Topic$/i, "")}${year ? ` · ${year}` : ""}`)
+    .replace(/\s+/g, " ")
+    .slice(0, 140);
   return {
     id: `yt:${v.id}`,
     source: "youtube",
@@ -77,12 +89,14 @@ function toSong(v: VideoItem): Song {
     artist: decode(v.snippet.channelTitle).replace(/\s*-\s*Topic$/i, ""),
     thumbnail: v.snippet.thumbnails?.medium?.url,
     duration: seconds(v.contentDetails?.duration ?? ""),
+    description,
+    kind: "song",
   };
 }
 
 const playable = (v: VideoItem) => v.status?.embeddable !== false;
 
-const MIN_SONG_SECONDS = 30;
+export const MIN_SONG_SECONDS = 61;
 const MAX_UPLOADED_SONG_SECONDS = 20 * 60;
 const NON_SONG_TERMS = [
   "podcasts?", "episodes?", "ep\\.?\\s*\\d+", "interviews?", "reactions?", "reacts?", "reviews?",
@@ -115,6 +129,8 @@ function isSong(v: VideoItem): boolean {
   if (v.snippet.liveBroadcastContent && v.snippet.liveBroadcastContent !== "none") return false;
   const duration = seconds(v.contentDetails?.duration ?? "");
   if (duration < MIN_SONG_SECONDS) return false;
+  const combined = `${v.snippet.title} ${v.snippet.description ?? ""} ${(v.snippet.tags ?? []).join(" ")}`.toLowerCase();
+  if (/(?:^|\s)#?shorts?(?:\s|$)/i.test(combined) || /#short(?:s)?\b/i.test(combined)) return false;
   if (isArtTrack(v)) return true;
   const title = decode(v.snippet.title);
   const channel = decode(v.snippet.channelTitle);
@@ -125,7 +141,7 @@ function isSong(v: VideoItem): boolean {
 const searchable = (v: VideoItem) => playable(v) && isSong(v);
 
 export function searchSongs(q: string): Promise<Song[]> {
-  return cached(`search50-songs-v2:${q.toLowerCase()}`, async () => {
+  return cached(`search50-songs-v3:${q.toLowerCase()}`, async () => {
     const found = await call("/search", {
       part: "snippet", type: "video", videoCategoryId: MUSIC_CATEGORY,
       videoEmbeddable: true, maxResults: 50, q,
@@ -143,7 +159,7 @@ export interface SearchPage {
 }
 
 export function searchSongsPage(q: string, pageToken = ""): Promise<SearchPage> {
-  return cached(`search-page-songs-v2:${q.toLowerCase()}:${pageToken}`, async () => {
+  return cached(`search-page-songs-v4:${q.toLowerCase()}:${pageToken}`, async () => {
     const found = await call("/search", {
       part: "snippet", type: "video", videoCategoryId: MUSIC_CATEGORY,
       videoEmbeddable: true, maxResults: 10, q, ...(pageToken ? { pageToken } : {}),
@@ -151,13 +167,31 @@ export function searchSongsPage(q: string, pageToken = ""): Promise<SearchPage> 
     const ids = (found.items as { id: { videoId: string } }[]).map((item) => item.id.videoId).join(",");
     const details = ids ? await call("/videos", { part: "snippet,contentDetails,status", id: ids }) : { items: [] };
     return {
-      songs: uniqueSongs((details.items as VideoItem[]).filter(searchable).map(toSong)),
+      songs: uniqueSearchSongs((details.items as VideoItem[]).filter(searchable).map(toSong)),
       nextPageToken: typeof found.nextPageToken === "string" ? found.nextPageToken : undefined,
     };
   });
 }
 
-function uniqueTrendingSongs(songs: Song[]): Song[] {
+/** Channel search for singers missing from the catalogue (100 quota units, cached for a week). */
+export function searchSingers(q: string, language = ""): Promise<Singer[]> {
+  return cached(`singers-v1:${language}:${q.toLowerCase()}`, async () => {
+    const found = await call("/search", {
+      part: "snippet", type: "channel", maxResults: 5, q: `${q} singer`,
+      ...(language ? { relevanceLanguage: language } : {}),
+    });
+    return (found.items as { id: { channelId: string }; snippet: { channelTitle: string; title: string; thumbnails?: { medium?: { url: string }; default?: { url: string } } } }[])
+      .map((item) => ({
+        id: `yt-channel:${item.id.channelId}`,
+        name: decode(item.snippet.title || item.snippet.channelTitle).replace(/\s*-\s*Topic$/i, ""),
+        language: language || "en",
+        channelId: item.id.channelId,
+        thumbnail: item.snippet.thumbnails?.medium?.url ?? item.snippet.thumbnails?.default?.url,
+      }));
+  }, 7 * 24 * 60 * 60_000);
+}
+
+export function uniqueSearchSongs(songs: Song[]): Song[] {
   const ids = new Set<string>();
   const identities = new Set<string>();
   const normalise = (value: string) => value.normalize("NFKC").toLowerCase()
@@ -165,7 +199,7 @@ function uniqueTrendingSongs(songs: Song[]): Song[] {
   return songs.filter((song) => {
     const artist = normalise(song.artist.replace(/\s*-\s*topic$/i, "").replace(/vevo$/i, ""));
     const title = song.title
-      .replace(/\s*[\[(]([^)\]]+)[)\]]/g, (match, content: string) =>
+      .replace(/\s*[[(]([^)\]]+)[)\]]/g, (match, content: string) =>
         /\b(official|lyrics?|audio|video|visuali[sz]er)\b/i.test(content) &&
         !/\b(live|acoustic|remix|cover|slowed)\b/i.test(content) ? "" : match)
       .replace(/\s*[|–—-]\s*(?:official\s+)?(?:music\s+)?(?:video|audio|lyrics?|visuali[sz]er)\b.*$/i, "")
@@ -188,7 +222,23 @@ export function trendingSongs(): Promise<Song[]> {
       videoCategoryId: MUSIC_CATEGORY, regionCode: region, maxResults: 50,
     });
     return uniqueSongs((res.items as VideoItem[]).filter(playable).map(toSong));
-  }, 24 * 60 * 60_000).then(uniqueTrendingSongs);
+  }, 24 * 60 * 60_000).then(uniqueSearchSongs);
+}
+
+const artistKey = (artist: string) => artist.normalize("NFKC").toLowerCase()
+  .replace(/\s*-\s*topic$/i, "").replace(/vevo$/i, "")
+  .replace(/[^\p{L}\p{N}]+/gu, " ").trim().replace(/\s+/g, " ");
+
+export async function searchArtistSongs(artist: string): Promise<Song[]> {
+  const key = artistKey(artist);
+  if (!key) return [];
+  const songs = await searchSongs(`${artist} songs`);
+  return uniqueSearchSongs(songs.filter((song) => artistKey(song.artist) === key));
+}
+
+export function appendRelatedSongs(queue: Song[], related: Song[]): Song[] {
+  const distinctQueue = uniqueSearchSongs(queue);
+  return [...queue, ...uniqueSearchSongs([...distinctQueue, ...related]).slice(distinctQueue.length)];
 }
 
 /* ------------------------------------------------------------------ *

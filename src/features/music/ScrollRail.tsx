@@ -2,11 +2,13 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ChevronLeftIcon, ChevronRightIcon } from "@/shared/icons";
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function railEdges(rail: Pick<HTMLElement, "scrollLeft" | "scrollWidth" | "clientWidth">) {
   const max = rail.scrollWidth - rail.clientWidth;
   return { left: rail.scrollLeft > 1, right: rail.scrollLeft < max - 1 };
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function railTileStep(
   first: Pick<HTMLElement, "offsetLeft" | "offsetWidth">,
   second: Pick<HTMLElement, "offsetLeft"> | null,
