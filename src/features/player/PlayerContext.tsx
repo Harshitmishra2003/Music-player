@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import type { ReactNode } from "react";
 import type { Song } from "@/shared/types";
 import { loadYouTubeApi } from "@/features/music";
+import { appendRelatedSongs, searchArtistSongs } from "@/features/music/youtube";
 import type { YTPlayer } from "@/features/music";
 import { useToast } from "@/shared/Toast";
 import { useListening } from "@/features/history";
@@ -141,6 +142,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const errorStreak = useRef(0);
   const timeRef = useRef(time);
   const restorePosition = useRef(queue[index]?.source === "youtube" ? time : null);
+  const queueRequest = useRef(0);
+  useEffect(() => () => { queueRequest.current += 1; }, []);
 
   // Latest values for callbacks that must stay stable (event handlers, media keys)
   const live = useRef({ queue, index, shuffle, repeat, volume, autoplay, streamQuality });
@@ -203,6 +206,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const previous = previousUid.current;
     previousUid.current = listeningUid;
+    if (previous !== listeningUid) queueRequest.current += 1;
     if (!previous || previous === listeningUid) return;
     stopAll();
     yt.current?.stopVideo();
@@ -212,7 +216,6 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     live.current.queue = [];
     live.current.index = 0;
     // Reset player state when its account session ends.
-    /* eslint-disable react-hooks/set-state-in-effect */
     setQueue([]);
     setIndex(0);
     setSource({ id: "", name: "" });
@@ -220,7 +223,6 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     setDuration(0);
     setBuffering(false);
     setLoadKey((key) => key + 1);
-    /* eslint-enable react-hooks/set-state-in-effect */
   }, [listeningUid, stopAll]);
 
   const restart = useCallback(() => {
@@ -454,6 +456,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const playQueue = useCallback((songs: Song[], start = 0, src: Source = { id: "", name: "" }) => {
     if (!songs.length) return;
+    const request = ++queueRequest.current;
+    const selected = songs[Math.min(Math.max(start, 0), songs.length - 1)];
     restorePosition.current = null;
     if (songs.some((song) => song.source === "local")) prepareLocalAudio();
     errorStreak.current = 0;
@@ -461,7 +465,16 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     setIndex(Math.min(Math.max(start, 0), songs.length - 1));
     setSource(src);
     setLoadKey((k) => k + 1);
-  }, [prepareLocalAudio]);
+    if (src.id.startsWith("search:") && selected.source === "youtube" && selected.artist.trim()) {
+      void searchArtistSongs(selected.artist).then((related) => {
+        if (queueRequest.current !== request) return;
+        setQueue((current) => appendRelatedSongs(current, related));
+      }).catch((error: unknown) => {
+        console.error("Could not load more songs by this artist:", error);
+        if (queueRequest.current === request) toast("Couldn't add more songs by this artist.");
+      });
+    }
+  }, [prepareLocalAudio, toast]);
 
   const jumpTo = useCallback((i: number) => {
     restorePosition.current = null;
@@ -544,13 +557,13 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     const started = performance.now();
     const timer = window.setTimeout(() => {
       progress.recorded = true;
-      void recordListen(current);
+      void recordListen(current, source.id);
     }, Math.max(0, 30_000 - progress.elapsed));
     return () => {
       window.clearTimeout(timer);
       if (!progress.recorded) progress.elapsed += performance.now() - started;
     };
-  }, [listeningUid, loadKey, listenCycle, current, playing, buffering, recordListen]);
+  }, [listeningUid, loadKey, listenCycle, current, playing, buffering, recordListen, source.id]);
 
   /* ---------- lock-screen / media-key controls ---------- */
   useEffect(() => {

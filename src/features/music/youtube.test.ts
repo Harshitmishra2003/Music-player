@@ -70,7 +70,42 @@ describe("YouTube discovery", () => {
     vi.stubGlobal("fetch", fetch);
     const { searchSongsPage } = await import("./youtube");
     expect((await searchSongsPage("artist")).songs.map((song) => song.videoId))
-      .toEqual(["official", "vevo", "track", "epic", "remix"]);
+      .toEqual(["official", "epic", "remix"]);
+  });
+
+  it("deduplicates uploads across pages without merging different artists or live versions", async () => {
+    const { uniqueSearchSongs } = await import("./youtube");
+    const song = (id: string, title: string, artist: string) => ({
+      id, title, artist, source: "youtube" as const, videoId: id,
+    });
+    expect(uniqueSearchSongs([
+      song("1", "Artist - Song (Official Video)", "ArtistVEVO"),
+      song("2", "Song (Lyrics)", "Artist"),
+      song("3", "Song", "Another Artist"),
+      song("4", "Song (Live)", "Artist"),
+    ]).map((item) => item.id)).toEqual(["1", "3", "4"]);
+  });
+
+  it("searches for the same artist and appends only new matching songs", async () => {
+    const items = [
+      video("one", "Artist - Song (Official Video)", "ArtistVEVO"),
+      video("two", "Another song", "Artist - Topic"),
+      video("three", "Different song", "Other Artist - Topic"),
+    ];
+    const fetch = vi.fn(async (url: URL) => ({
+      ok: true,
+      json: async () => url.pathname.endsWith("/search")
+        ? { items: items.map(({ id: videoId }) => ({ id: { videoId } })) }
+        : { items },
+    }));
+    vi.stubGlobal("fetch", fetch);
+    const { appendRelatedSongs, searchArtistSongs } = await import("./youtube");
+    const related = await searchArtistSongs("Artist");
+    expect(fetch.mock.calls[0][0].searchParams.get("q")).toBe("Artist songs");
+    expect(related.map((song) => song.videoId)).toEqual(["one", "two"]);
+    const first = { id: "yt:one", videoId: "one", title: "Song", artist: "Artist", source: "youtube" as const };
+    const queue = [first, first];
+    expect(appendRelatedSongs(queue, related).map((song) => song.videoId)).toEqual(["one", "one", "two"]);
   });
 
   it("deduplicates trending songs and requests a fresh chart on the next local day", async () => {

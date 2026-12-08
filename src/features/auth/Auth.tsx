@@ -46,7 +46,7 @@ export function Signup() {
     try {
       const { user } = await createUserWithEmailAndPassword(auth, f.email.trim(), f.password);
       await updateProfile(user, { displayName: `${f.first} ${f.last}`.trim() });
-      nav("/");
+      nav("/onboarding/language");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong.");
     }

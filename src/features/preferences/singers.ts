@@ -1,0 +1,45 @@
+import type { Singer } from "@/shared/types";
+
+/** Always listed first, in this order, whatever languages the user picked. */
+export const TOP_INDIA_SINGER_IDS = [
+  "arijit-singh", "shreya-ghoshal", "ar-rahman", "sonu-nigam", "neha-kakkar",
+  "atif-aslam", "jubin-nautiyal", "diljit-dosanjh", "badshah", "anirudh-ravichander",
+];
+
+export const CURATED_SINGERS: Singer[] = [
+  { id: "arijit-singh", name: "Arijit Singh", language: "hi" },
+  { id: "shreya-ghoshal", name: "Shreya Ghoshal", language: "hi" },
+  { id: "sonu-nigam", name: "Sonu Nigam", language: "hi" },
+  { id: "neha-kakkar", name: "Neha Kakkar", language: "hi" },
+  { id: "atif-aslam", name: "Atif Aslam", language: "hi" },
+  { id: "jubin-nautiyal", name: "Jubin Nautiyal", language: "hi" },
+  { id: "badshah", name: "Badshah", language: "hi" },
+  { id: "taylor-swift", name: "Taylor Swift", language: "en" },
+  { id: "ed-sheeran", name: "Ed Sheeran", language: "en" },
+  { id: "the-weeknd", name: "The Weeknd", language: "en" },
+  { id: "billie-eilish", name: "Billie Eilish", language: "en" },
+  { id: "dua-lipa", name: "Dua Lipa", language: "en" },
+  { id: "sid-sriram", name: "Sid Sriram", language: "te" },
+  { id: "armaan-malik", name: "Armaan Malik", language: "te" },
+  { id: "s-p-balasubrahmanyam", name: "S. P. Balasubrahmanyam", language: "te" },
+  { id: "anirudh-ravichander", name: "Anirudh Ravichander", language: "ta" },
+  { id: "ar-rahman", name: "A. R. Rahman", language: "ta" },
+  { id: "yuvan-shankar-raja", name: "Yuvan Shankar Raja", language: "ta" },
+  { id: "dhanush", name: "Dhanush", language: "ta" },
+  { id: "vineeth-sreenivasan", name: "Vineeth Sreenivasan", language: "ml" },
+  { id: "k-s-chithra", name: "K. S. Chithra", language: "ml" },
+  { id: "k-j-yesudas", name: "K. J. Yesudas", language: "ml" },
+  { id: "shankar-mahadevan", name: "Shankar Mahadevan", language: "kn" },
+  { id: "vijay-prakash", name: "Vijay Prakash", language: "kn" },
+  { id: "sidhu-moosewala", name: "Sidhu Moose Wala", language: "pa" },
+  { id: "diljit-dosanjh", name: "Diljit Dosanjh", language: "pa" },
+  { id: "ap-dhillon", name: "AP Dhillon", language: "pa" },
+  { id: "kishore-kumar", name: "Kishore Kumar", language: "bn" },
+  { id: "anupam-roy", name: "Anupam Roy", language: "bn" },
+  { id: "ajay-atul", name: "Ajay–Atul", language: "mr" },
+  { id: "kinjal-dave", name: "Kinjal Dave", language: "gu" },
+  { id: "bts", name: "BTS", language: "ko" },
+  { id: "blackpink", name: "BLACKPINK", language: "ko" },
+  { id: "shakira", name: "Shakira", language: "es" },
+  { id: "bad-bunny", name: "Bad Bunny", language: "es" },
+];

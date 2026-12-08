@@ -6,7 +6,7 @@ import { useLibrary } from "@/features/library";
 import { fmt } from "@/shared/hooks";
 import type { Song } from "@/shared/types";
 import {
-  CloseIcon, HeartIcon, MoreIcon, MusicIcon, PlusIcon,
+  CloseIcon, HeartIcon, MoreIcon, MusicIcon, PlusIcon, VolumeIcon, VolumeLowIcon, VolumeMuteIcon,
 } from "@/shared/icons";
 
 /* ---------- Artwork ---------- */
@@ -64,6 +64,19 @@ export function SeekBar({ className = "" }: { className?: string }) {
 export function VolumeSlider() {
   const { volume, setVolume } = usePlayer();
   return <Range label="Volume" className="vol" value={volume} max={1} step={0.01} onChange={setVolume} />;
+}
+
+/** Speaker icon that reflects the current level; clicking mutes or restores the previous level. */
+export function VolumeButton() {
+  const { volume, setVolume } = usePlayer();
+  const [previous, setPrevious] = useState(0.8);
+  const Icon = volume === 0 ? VolumeMuteIcon : volume < 0.5 ? VolumeLowIcon : VolumeIcon;
+  return (
+    <button className="icon-btn" aria-label={volume === 0 ? "Unmute" : "Mute"} onClick={() => {
+      if (volume === 0) setVolume(previous);
+      else { setPrevious(volume); setVolume(0); }
+    }}><Icon /></button>
+  );
 }
 
 /* ---------- Like button ---------- */
@@ -156,7 +169,7 @@ export function TrackList({
               <span className="idx">{isCur && playing ? <i className="eq" aria-label="Playing"><b /><b /><b /></i> : i + 1}</span>
               <span className="who">
                 <Art song={s} />
-                <span className="txt"><b>{s.title}</b><span>{s.artist}</span></span>
+                <span className="txt" title={s.description || undefined}><b>{s.title}</b><span>{s.artist}</span></span>
               </span>
               <LikeButton song={s} className="row-like" />
               <span className="dur">{s.duration ? fmt(s.duration) : ""}</span>

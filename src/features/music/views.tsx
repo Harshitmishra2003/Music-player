@@ -7,13 +7,14 @@ import { STREAM_QUALITIES, usePlayer } from "@/features/player";
 import type { StreamQuality } from "@/features/player";
 import { useIsDesktop } from "@/shared/hooks";
 import { localDay, useListening } from "@/features/history";
-import { hasYouTubeKey, searchSongs, searchSongsPage, trendingSongs } from "@/features/music/youtube";
+import { hasYouTubeKey, searchSongs, searchSongsPage, trendingSongs, uniqueSearchSongs } from "@/features/music/youtube";
 import { longSongsLast, personalizedPlaylists, pickPlaylists, recommendationQueries, shortSongs, uniqueSongs } from "@/features/music/dailyMix";
 import { SearchBox } from "@/features/music/SearchBox";
 import { ScrollRail } from "@/features/music/ScrollRail";
 import type { Song } from "@/shared/types";
 import { Art, Card, TrackList } from "@/features/music/parts";
 import { HeartIcon, PauseIcon, PlayIcon, PlusIcon, ShuffleIcon, TrashIcon, UploadIcon } from "@/shared/icons";
+import { usePreferencesOptional } from "@/features/preferences";
 
 const LOCAL_SOURCE = { id: "local", name: "On this device" };
 
@@ -137,7 +138,6 @@ export function HomeView() {
   const [today, setToday] = useState(() => localDay(new Date()));
   const trending = useSongs(() => (hasYouTubeKey ? trendingSongs() : Promise.resolve([])), [today]);
   const [trendingLimit, setTrendingLimit] = useState(10);
-  const [selectedDay, setSelectedDay] = useState(today);
   const [retry, setRetry] = useState(0);
   const [generationError, setGenerationError] = useState({ key: "", message: "" });
   const [listeningRetry, setListeningRetry] = useState<{ uid: string; error: string; minimumElapsed: boolean } | null>(null);
@@ -156,10 +156,8 @@ export function HomeView() {
     const updateDay = () => {
       const next = localDay(new Date());
       if (next === activeDay) return;
-      const previous = activeDay;
       activeDay = next;
       setToday(next);
-      setSelectedDay((selected) => selected === previous ? next : selected);
     };
     const timer = window.setInterval(updateDay, 60_000);
     window.addEventListener("focus", updateDay);
@@ -198,8 +196,7 @@ export function HomeView() {
     return () => { active = false; };
   }, [uid, today, retry, readyForMix, todayMix, queries, history, saveMix, generationError.key]);
 
-  const dates = Array.from(new Set([today, ...mixes.map((mix) => mix.day), ...history.map((entry) => entry.day)])).sort().reverse();
-  const day = dates.includes(selectedDay) ? selectedDay : today;
+  const day = today;
   const mix = mixes.find((item) => item.day === day);
   const listened = uniqueSongs(history.filter((entry) => entry.day === day).map((entry) => entry.song));
   const mixSource = { id: `daily:${day}`, name: `Daily mix · ${day}` };
@@ -222,11 +219,10 @@ export function HomeView() {
           <p className="muted">A little more of what you love, refreshed every day.</p>
         </div>
         {user && (
-          <label className="day-picker">Browse by day
-            <select value={day} onChange={(event) => setSelectedDay(event.target.value)}>
-              {dates.map((date) => <option key={date} value={date}>{date === today ? `Today · ${date}` : date}</option>)}
-            </select>
-          </label>
+          <div className="day-chip" aria-label="Today's date">
+            <b>{new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "short", year: "numeric" }).format(new Date())}</b>
+            <span>Updated for you today</span>
+          </div>
         )}
       </header>
 
@@ -373,7 +369,7 @@ function SearchResults({ query }: { query: string }) {
     try {
       const page = await searchSongsPage(query, nextPage);
       if (active.current) {
-        setSongs((previous) => uniqueSongs([...previous, ...page.songs]));
+        setSongs((previous) => uniqueSearchSongs([...previous, ...page.songs]));
         setNextPage(page.nextPageToken);
       }
     } catch (reason) {
@@ -535,6 +531,8 @@ const qualityCards: Record<StreamQuality, { label: string; description: string }
 export function AccountView() {
   const { user, logout } = useAuth();
   const { lists } = useLibrary();
+  const preferenceValue = usePreferencesOptional();
+  const preferences = preferenceValue?.preferences;
   const {
     current, audioPreset, balance, playbackSpeed, enhancementEnabled, autoplay, streamQuality,
     setAudioPreset, setBalance, setPlaybackSpeed, setEnhancementEnabled, toggleAutoplay,
@@ -562,6 +560,16 @@ export function AccountView() {
           <p>Log in to save songs and playlists to your account.</p>
           <div className="row"><Link className="pill" to="/login">Log in</Link><Link className="pill ghost" to="/signup">Sign up</Link></div>
         </div>
+      )}
+      {user && (
+        <section className="settings-accordion">
+          <Link className="settings-row" to="/onboarding/language">
+            <span><b>Languages</b><small>{preferences?.languages.join(", ") || "Choose languages"}</small></span>
+          </Link>
+          <Link className="settings-row" to="/onboarding/singers?section=singers">
+            <span><b>Favourite singers</b><small>{preferences?.singers.length ?? 0} / 5 singers</small></span>
+          </Link>
+        </section>
       )}
       <section className="audio-settings">
         <div className="settings-heading">
