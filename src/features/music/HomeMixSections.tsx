@@ -20,7 +20,7 @@ export function TopPicksSection({ playlists, loading, error = "" }: SectionStatu
 }) {
   return (
     <section className="home-section">
-      <div className="home-section-head"><div><p className="eyebrow">TOP PICKS · TODAY</p><h2>Top picks</h2>
+      <div className="home-section-head"><div><p className="eyebrow">TOP PICKS · LAST 7 DAYS</p><h2>Top picks</h2>
       </div></div>
       {error && <div className="notice error">{error}</div>}
       {loading ? <SectionSkeleton /> : playlists.length ? (

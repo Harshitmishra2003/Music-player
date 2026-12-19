@@ -75,7 +75,7 @@ export function AccountSettings() {
           <Link className="settings-row" to="/onboarding/singers?section=singers">
             <span><b>Favourite singers</b><small>{preferences.singers.length} / 5 singers</small></span>
           </Link>
-          <label className="settings-row">
+          <label className="settings-row region-setting settings-feature-hidden">
             <span><b>Region</b><small>Used for local trending music</small></span>
             <select aria-label="Trending music region" value={preferences.region ?? ""}
               onChange={(event) => void savePreferences({ region: event.target.value }).catch((error: unknown) => {
@@ -84,15 +84,15 @@ export function AccountSettings() {
               {REGIONS.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
             </select>
           </label>
-          <div className="settings-row">
+          <div className="settings-row settings-feature-hidden">
             <span><b>Learned artists</b><small>{learnedArtists.join(", ") || "Your listening taste is still learning"}</small></span>
           </div>
           <div className="settings-actions">
-            <button className="pill ghost" disabled={busy || !mixes.canRefresh} onClick={() => {
+            <button className="pill ghost settings-feature-hidden" disabled={busy || !mixes.canRefresh} onClick={() => {
               if (!mixes.refreshMyMixes()) return;
               toast("Refreshing your mixes. This can be done once per mix day.");
             }}>Refresh my mixes</button>
-            <button className="pill ghost" disabled={busy} onClick={() => void clearTaste()}>Clear taste</button>
+            <button className="pill ghost settings-feature-hidden" disabled={busy} onClick={() => void clearTaste()}>Clear taste</button>
             <button className="pill ghost" disabled={busy} onClick={() => void clearHistory()}>Clear history</button>
           </div>
           {mixes.error && <p className="muted small" role="status">{mixes.error}</p>}
