@@ -413,6 +413,7 @@ svg { flex: none; }
 }
 .settings-row.region-setting select:hover { border-color: color-mix(in srgb, var(--lime) 45%, var(--line)); }
 .settings-row.region-setting option { background: var(--surface); color: var(--text); }
+.settings-accordion.audio-accordion { border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); padding: 12px; }
 .audio-accordion { margin-top: 12px; }
 .settings-row { min-height: 44px; display: flex; align-items: center; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); color: inherit; text-decoration: none; }
 .settings-row > span { display: grid; gap: 3px; }

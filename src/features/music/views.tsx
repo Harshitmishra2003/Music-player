@@ -521,10 +521,9 @@ export function AccountView() {
         </div>
       )}
       {user && <AccountSettings />}
-      <section className="settings-accordion audio-accordion" aria-label="Playback and audio settings">
-        <details open>
-          <summary>Playback and audio</summary>
-          <div className="settings-content">
+      <details className="settings-accordion audio-accordion" open>
+        <summary>Playback and audio</summary>
+        <div className="settings-content">
       <section className="audio-settings">
         <div className="settings-heading">
           <div>
@@ -619,9 +618,8 @@ export function AccountView() {
             : "Presets and balance apply in real time to audio files played from this device."}
         </p>
       </section>
-          </div>
-        </details>
-      </section>
+        </div>
+      </details>
       <div className="row links"><Link to="/about">About</Link><Link to="/help">Help</Link></div>
     </div>
   );
