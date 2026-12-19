@@ -13,7 +13,9 @@ import { hasYouTubeKey, searchSongsPage, uniqueSearchSongs } from "@/features/mu
 import { longSongsLast, mergePlaylists, shortSongs, weekStart } from "@/features/music/dailyMix";
 import { RULES_VERSION, useMixes } from "@/features/music/useMixes";
 import { DailyMixesSection, TopPicksSection, WeeklyPlaylistsSection } from "@/features/music/HomeMixSections";
-import { topPickPlaylistsForDay } from "@/features/music/homeMixSections.utils";
+import {
+  dailyMixArchiveEntries, topPicksArchiveEntries,
+} from "@/features/music/homeMixSections.utils";
 import { SaveRecommendation } from "@/features/music/RecommendedPlaylist";
 import { isRecommendation } from "@/features/music/recommendation";
 import { DAILY_MIX_HISTORY_DAYS, WEEKLY_MIX_HISTORY_COUNT } from "@/shared/mixConstants";
@@ -67,7 +69,7 @@ export function HistoryList({ songs, day }: { songs: Song[]; day: string }) {
   return (
     <>
       <div className="history-scroll" role="region" aria-label="Listening history" tabIndex={0}>
-        <TrackList songs={songs.slice(0, limit)} source={{ id: `history:${day}`, name: `Listening history · ${day}` }} empty="No qualifying listens on this day yet." />
+        <TrackList songs={songs.slice(0, limit)} source={{ id: `history:${day}`, name: "Listening history" }} empty="No qualifying listens yet." />
       </div>
       {limit < songs.length && <button className="pill ghost history-more" onClick={() => setLimit((value) => value + 5)}>View more</button>}
     </>
@@ -126,26 +128,28 @@ export function HomeView() {
         topPicks: generated.topPicks.length ? generated.topPicks : currentMix?.topPicks,
       });
     }
-    return [...entries.values()]
-      .sort((left, right) => right.day.localeCompare(left.day))
-      .slice(0, DAILY_MIX_HISTORY_DAYS)
-      .flatMap((mix) => (mix.playlists ?? []).map((playlist) => ({
-        ...playlist, name: `${playlist.name} · ${archiveDate(mix.day)}`,
-      })));
+    return dailyMixArchiveEntries([...entries.values()], DAILY_MIX_HISTORY_DAYS)
+      .map(({ day, playlist }) => ({
+        ...playlist, name: `${playlist.name} · ${archiveDate(day)}`,
+      }));
   }, [mixes, today, generated.loading, generated.dailyPlaylists, generated.topPicks, preferences?.singers]);
-  const todayTopPicks = useMemo(() => {
-    const savedMix = mixes.find((mix) => mix.day === today);
-    const currentMix = !generated.loading && (generated.dailyPlaylists.length || generated.topPicks.length)
-      ? {
+  const topPicksArchive = useMemo(() => {
+    const entries = new Map(mixes.map((mix) => [mix.day, mix]));
+    if (!generated.loading && (generated.dailyPlaylists.length || generated.topPicks.length)) {
+      const savedMix = entries.get(today);
+      entries.set(today, {
         day: today,
         songs: generated.dailyPlaylists[0]?.songs ?? savedMix?.songs ?? [],
         basedOn: preferences?.singers.map((singer) => singer.name) ?? savedMix?.basedOn ?? [],
         playlists: generated.dailyPlaylists.length ? generated.dailyPlaylists : savedMix?.playlists,
         topPicks: generated.topPicks.length ? generated.topPicks : savedMix?.topPicks,
         singers: preferences?.singers.map((singer) => singer.name) ?? savedMix?.singers ?? [],
-      }
-      : savedMix;
-    return currentMix ? topPickPlaylistsForDay([currentMix], today) : [];
+      });
+    }
+    return topPicksArchiveEntries([...entries.values()], DAILY_MIX_HISTORY_DAYS)
+      .map(({ day, playlist }) => ({
+        ...playlist, name: `${playlist.name} · ${archiveDate(day)}`,
+      }));
   }, [mixes, today, generated.loading, generated.dailyPlaylists, generated.topPicks, preferences?.singers]);
   const weeklyArchive = useMemo(() => {
     const entries = new Map(weeklyMixes.map((mix) => [mix.weekStart, mix]));
@@ -169,8 +173,9 @@ export function HomeView() {
         return playlist ? [playlist] : [];
       });
   }, [weeklyMixes, currentWeek, generated.loading, generated.weeklyPlaylists, preferences?.singers, preferences?.languages]);
-  const listenedToday = shortSongs(history.filter((entry) => entry.day === todayLabel).map((entry) => entry.song));
-  const listenedYesterday = shortSongs(history.filter((entry) => entry.day === yesterdayLabel).map((entry) => entry.song));
+  const recentListens = shortSongs(history
+    .filter((entry) => entry.day === todayLabel || entry.day === yesterdayLabel)
+    .map((entry) => entry.song));
   const retryingListening = !!listeningRetry && listeningRetry.uid === uid && !historyError &&
     (!listeningRetry.minimumElapsed || (!historyLoaded || !mixesLoaded || !searchesLoaded));
   const displayedHistoryError = retryingListening ? listeningRetry.error : historyError;
@@ -210,7 +215,7 @@ export function HomeView() {
         <span>{libraryError}</span><button className="pill ghost" onClick={retryLibrary}>Try again</button>
       </div>}
       {hasYouTubeKey && <TopPicksSection
-        playlists={todayTopPicks}
+        playlists={topPicksArchive}
         loading={waitingForData || generated.loading}
         error={generated.error}
       />}
@@ -232,13 +237,9 @@ export function HomeView() {
         <div className="home-section">
           <div className="home-section-head"><div><p className="eyebrow">YOUR HISTORY</p><h2>Listening history</h2></div></div>
           {historyLoaded ? <>
-            <section aria-label="Today listening history">
-              <h3>Today</h3>
-              <HistoryList key={todayLabel} songs={listenedToday} day={todayLabel} />
-            </section>
-            <section aria-label="Yesterday listening history">
-              <h3>Yesterday</h3>
-              <HistoryList key={yesterdayLabel} songs={listenedYesterday} day={yesterdayLabel} />
+            <section aria-label="Recent listening history">
+              <h3>Recent</h3>
+              <HistoryList key={`${todayLabel}-${yesterdayLabel}`} songs={recentListens} day={todayLabel} />
             </section>
           </> : !displayedHistoryError && <Skeleton />}
         </div>
