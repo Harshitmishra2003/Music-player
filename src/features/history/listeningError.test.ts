@@ -14,6 +14,13 @@ describe("listening data errors", () => {
 
   it("identifies connection failures and preserves a fallback", () => {
     expect(listeningErrorMessage({ code: "unavailable" })).toContain("Check your connection");
-    expect(listeningErrorMessage({ code: "unknown" })).toContain("Firestore configuration");
+    const error = listeningErrorMessage({
+      code: "failed-precondition",
+      message: "The query requires an index.",
+    }, "Weekly mixes");
+    expect(error).toContain("Weekly mixes");
+    expect(error).toContain("failed-precondition");
+    expect(error).toContain("The query requires an index");
+    expect(error).toContain("project configuration");
   });
 });

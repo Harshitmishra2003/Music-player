@@ -13,6 +13,7 @@ export interface Song {
   description?: string;
   language?: string;
   kind?: "song" | "short";
+  artistChannelType?: "topic" | "vevo" | "other";
 }
 
 export type LanguageCode = string;
@@ -28,6 +29,7 @@ export interface Singer {
 export interface UserPreferences {
   languages: LanguageCode[];
   singers: Singer[];
+  region?: string;
   onboardingDone: boolean;
   updatedAt: number;
 }

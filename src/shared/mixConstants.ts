@@ -1,0 +1,11 @@
+export const MIN_MIX_COUNT = 3;
+export const BASE_MIX_COUNT = 4;
+export const MAX_MIX_COUNT = 6;
+export const DAILY_MIX_HISTORY_DAYS = 7;
+export const WEEKLY_MIX_HISTORY_COUNT = 5;
+export const MIXES_PER_COLLECTION_STEP = 1;
+export const COLLECTION_SONGS_PER_MIX = 25;
+export const MIN_COLLECTION_SONGS = 0;
+export const MAX_COLLECTION_SONGS = 50;
+export const MIN_SONGS_PER_MIX = 10;
+export const MAX_SONGS_PER_MIX = 20;

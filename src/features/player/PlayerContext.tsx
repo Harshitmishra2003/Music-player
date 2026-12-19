@@ -6,7 +6,9 @@ import { appendRelatedSongs, searchArtistSongs } from "@/features/music/youtube"
 import type { YTPlayer } from "@/features/music";
 import { useToast } from "@/shared/Toast";
 import { useListening } from "@/features/history";
-import { createYouTubeSession } from "./youtubeSession";
+import { createYouTubeSession, toggleYouTubePlayer } from "./youtubeSession";
+import { restoredPlaybackTime } from "./playbackTime";
+import { recordTasteEvent } from "@/features/music/taste";
 
 export type Repeat = "off" | "all" | "one";
 export type AudioPreset = "flat" | "bass" | "vocal" | "treble";
@@ -91,7 +93,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [listenCycle, setListenCycle] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [buffering, setBuffering] = useState(false);
-  const [time, setTime] = useState(() => Number(sessionStorage.getItem("mp-player-time") ?? 0) || 0);
+  const [time, setTime] = useState(() => restoredPlaybackTime(
+    Number(sessionStorage.getItem("mp-player-time") ?? 0),
+    queue[index]?.duration,
+  ));
   const [duration, setDuration] = useState(0);
   const [volume, setVolumeState] = useState(() =>
     Number(sessionStorage.getItem("mp-player-volume") ?? 0.8),
@@ -228,6 +233,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const restart = useCallback(() => {
     const cur = currentOf();
     if (cur) setListenCycle((cycle) => cycle + 1);
+    timeRef.current = 0;
+    setTime(0);
     if (cur?.source === "local" && audio.current) {
       audio.current.currentTime = 0;
       audio.current.play().catch(() => {});
@@ -240,6 +247,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   /** Move to the next/previous track. `auto` = triggered by the track ending. */
   const advance = useCallback((dir: 1 | -1, auto: boolean) => {
     restorePosition.current = null;
+    timeRef.current = 0;
+    setTime(0);
     const { queue: q, index: i, shuffle: sh, repeat: rp } = live.current;
     const n = q.length;
     if (!n) return;
@@ -271,9 +280,16 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }, [advance, stopAll, toast]);
 
   const onTrackEnded = useCallback(() => {
+    const song = currentOf();
+    if (listeningUid && song?.source === "youtube" && timeRef.current < 10) {
+      void recordTasteEvent(listeningUid, { type: "skip", song }).catch((error: unknown) => {
+        console.error("Could not update taste after a skip:", error);
+        toast("Couldn't update your learned music taste.");
+      });
+    }
     if (live.current.autoplay) advance(1, true);
     else stopAll();
-  }, [advance, stopAll]);
+  }, [advance, listeningUid, stopAll, toast]);
 
   /* ---------- local-file engine (plain <audio>) ---------- */
   useEffect(() => {
@@ -459,6 +475,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     const request = ++queueRequest.current;
     const selected = songs[Math.min(Math.max(start, 0), songs.length - 1)];
     restorePosition.current = null;
+    timeRef.current = 0;
+    setTime(0);
     if (songs.some((song) => song.source === "local")) prepareLocalAudio();
     errorStreak.current = 0;
     setQueue(songs);
@@ -478,6 +496,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const jumpTo = useCallback((i: number) => {
     restorePosition.current = null;
+    timeRef.current = 0;
+    setTime(0);
     if (live.current.queue[i]?.source === "local") prepareLocalAudio();
     setIndex(i);
     setLoadKey((k) => k + 1);
@@ -491,10 +511,21 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       prepareLocalAudio();
       if (a.paused) a.play().catch(() => {}); else a.pause();
     } else if (yt.current) {
-      if (yt.current.getPlayerState() === YT_PLAYING) yt.current.pauseVideo();
-      else yt.current.playVideo();
+      toggleYouTubePlayer(yt.current);
+    } else {
+      const session = ytSession.current;
+      if (!session) return;
+      const selectedSongId = cur.id;
+      void session.ensure().then((player) => {
+        if (currentOf()?.id !== selectedSongId) return;
+        toggleYouTubePlayer(player);
+      }).catch((error: unknown) => {
+        console.error("Could not start music player:", error);
+        setBuffering(false);
+        toast("Couldn't start playback. Check your connection.");
+      });
     }
-  }, [prepareLocalAudio]);
+  }, [prepareLocalAudio, toast]);
 
   const next = useCallback(() => advance(1, false), [advance]);
   const prev = useCallback(() => {
@@ -564,6 +595,18 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       if (!progress.recorded) progress.elapsed += performance.now() - started;
     };
   }, [listeningUid, loadKey, listenCycle, current, playing, buffering, recordListen, source.id]);
+
+  const completedTasteKey = useRef("");
+  useEffect(() => {
+    if (!listeningUid || current?.source !== "youtube" || !duration || time / duration < 0.8) return;
+    const key = `${listeningUid}:${loadKey}:${listenCycle}:${current.id}`;
+    if (completedTasteKey.current === key) return;
+    completedTasteKey.current = key;
+    void recordTasteEvent(listeningUid, { type: "completed", song: current }).catch((error: unknown) => {
+      console.error("Could not update taste after a completed listen:", error);
+      toast("Couldn't update your learned music taste.");
+    });
+  }, [listeningUid, current, duration, time, loadKey, listenCycle, toast]);
 
   /* ---------- lock-screen / media-key controls ---------- */
   useEffect(() => {

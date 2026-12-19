@@ -1,116 +1,159 @@
 import { describe, expect, it } from "vitest";
-import type { ListeningEntry } from "@/features/history";
 import type { Song } from "@/shared/types";
-import { dailyRecommendations, longSongsLast, mixSeeds, personalizedPlaylists, pickPlaylists, recommendationQueries, shortSongs, uniqueSongs } from "./dailyMix";
+import {
+  dailyPlaylists, longSongsLast, mergePlaylists, mixCount, rotation, shortSongs, songKey, topPicks,
+  weekStart, weekendReplay, weeklyPlaylists,
+} from "./dailyMix";
+import type { SongGroup } from "./dailyMix";
 
-const song = (id: string, artist = id): Song => ({ id: `yt:${id}`, videoId: id, title: id, artist, source: "youtube" });
-const listen = (track: Song): ListeningEntry => ({ id: track.id, day: "2026-11-27", playedAt: 1, song: track });
+const song = (id: string, artist: string, title = `Song ${id}`, duration = 180): Song => ({
+  id: `yt:${id}`, videoId: id, title, artist, source: "youtube", duration,
+});
 
-describe("daily mixes", () => {
-  it("uses the most recent distinct artists as seeds", () => {
-    const history = [listen(song("a", "Artist")), listen(song("b", "artist")), listen(song("c", "Other")), listen(song("d", "Third"))];
-    expect(mixSeeds(history).map((track) => track.id)).toEqual(["yt:a", "yt:c"]);
+function group(tier: SongGroup["tier"], singer: string, prefix: string, count: number): SongGroup {
+  return {
+    tier, name: singer || prefix, singer,
+    songs: Array.from({ length: count }, (_, index) =>
+      song(`${prefix}-${index}`, singer || `Artist ${prefix}-${index}`)),
+  };
+}
+
+function verifyPlaylist(songs: Song[], count: number, capRatio = 0.2): void {
+  expect(songs).toHaveLength(count);
+  expect(new Set(songs.map((track) => track.videoId)).size).toBe(count);
+  expect(new Set(songs.map((track) => songKey(track))).size).toBe(count);
+  expect(songs.every((track) => track.duration! >= 90 && track.duration! <= 480)).toBe(true);
+  const singers = new Map<string, number>();
+  songs.forEach((track) => singers.set(track.artist, (singers.get(track.artist) ?? 0) + 1));
+  expect([...singers.values()].every((value) => value <= Math.floor(count * capRatio))).toBe(true);
+  for (let index = 1; index < songs.length; index += 1) {
+    expect(songs[index].artist).not.toBe(songs[index - 1].artist);
+  }
+}
+
+describe("playlist generation", () => {
+  const groups = [
+    ...Array.from({ length: 5 }, (_, index) => group("Favourite", `Singer ${index}`, `fav${index}`, 40)),
+    ...Array.from({ length: 5 }, (_, index) => group("Searched", `Search singer ${index}`, `search${index}`, 40)),
+    ...Array.from({ length: 5 }, (_, index) => group("Heard", `Heard singer ${index}`, `heard${index}`, 40)),
+    group("Discover", "", "discovery", 60),
+  ];
+
+  it("counts mixes from collection size with a maximum of six", () => {
+    expect(mixCount(0)).toBe(4);
+    expect(mixCount(24)).toBe(4);
+    expect(mixCount(25)).toBe(5);
+    expect(mixCount(1000)).toBe(6);
   });
 
-  it("uses listening, likes, playlists and searches as distinct discovery sources", () => {
-    const queries = recommendationQueries("2026-11-27", [listen(song("a", "Heard artist"))],
-      [song("b", "Liked artist")], [song("c", "Playlist artist")], ["searched genre"]);
-    expect(queries).toEqual(["Heard artist", "Liked artist", "Playlist artist", "searched genre"]);
+  it("uses a stable hash for string rotation seeds", () => {
+    expect(rotation("2026-12-18-top-0", 37)).not.toBe(0);
+    expect(rotation("2026-12-18-top-0", 37)).not.toBe(rotation("2026-12-19-top-0", 37));
   });
 
-  it("can build queries from searches or likes alone, skipping duplicate and local sources", () => {
-    expect(recommendationQueries("2026-11-27", [], [], [], ["ambient"])).toEqual(["ambient"]);
-    expect(recommendationQueries("2026-11-27", [], [song("a", "Artist")],
-      [{ ...song("local", "Local"), source: "local" }], ["artist", "jazz"]))
-      .toEqual(["Artist", "jazz"]);
+  it("builds rotating daily mixes with distinct songs, favourite priority, and artist caps", () => {
+    const first = dailyPlaylists("2026-12-18", groups, 25);
+    const next = dailyPlaylists("2026-12-19", groups, 25);
+    expect(first).toHaveLength(5);
+    first.forEach((playlist) => verifyPlaylist(playlist.songs, 20, 0.25));
+    const all = first.flatMap((playlist) => playlist.songs);
+    expect(new Set(all.map((track) => track.videoId)).size).toBe(all.length);
+    expect(first[0].songs.filter((track) => track.artist.startsWith("Singer "))).toHaveLength(8);
+    expect(first[0].songs.map((track) => track.videoId)).not.toEqual(next[0].songs.map((track) => track.videoId));
   });
 
-  it("rotates discovery choices by day", () => {
-    const liked = [song("a", "First"), song("b", "Second")];
-    expect(recommendationQueries("2026-11-27", [], liked, [], []))
-      .not.toEqual(recommendationQueries("2026-11-28", [], liked, [], []));
-  });
-
-  it("uses up to five distinct inspirations, sharing choices across activity types", () => {
-    const queries = recommendationQueries("2026-11-27", [listen(song("a", "Heard"))],
-      [song("b", "Liked"), song("c", "Another liked")], [song("d", "Playlist")], ["search"]);
-    expect(queries).toHaveLength(5);
-    expect(queries).toEqual(expect.arrayContaining(["Heard", "Liked", "Another liked", "Playlist", "search"]));
-  });
-
-  it("builds five named playlists with twenty unique short songs each", () => {
-    const tracks = Array.from({ length: 25 }, (_, index) => ({ ...song(String(index)), duration: 180 }));
-    const playlists = personalizedPlaylists("2026-11-27", ["Artist"], [tracks], [listen(tracks[0])]);
-    expect(playlists).toHaveLength(5);
-    for (const [index, playlist] of playlists.entries()) {
-      expect(playlist.name).toBe(`Artist · Mix ${index + 1}`);
-      expect(playlist.songs).toHaveLength(20);
-      expect(new Set(playlist.songs.map((track) => track.id)).size).toBe(20);
-      expect(playlist.songs.some((track) => track.id === tracks[0].id)).toBe(false);
-    }
-    expect(playlists[0].songs[0].id).not.toBe(playlists[1].songs[0].id);
-  });
-
-  it("uses distinct inspirations when available and combines small groups without inventing songs", () => {
-    const group = (prefix: string, count: number) => Array.from({ length: count }, (_, index) => ({ ...song(`${prefix}${index}`), duration: 180 }));
-    const playlists = personalizedPlaylists("2026-11-27", ["First", "Second"], [group("a", 21), group("b", 21)], []);
-    expect(playlists.map((playlist) => playlist.name)).toEqual([
-      "First · Mix 1", "Second · Mix 1", "First · Mix 2", "Second · Mix 2", "First · Mix 3",
+  it("builds three disjoint weekly playlists", () => {
+    const lists = weeklyPlaylists("2026-12-14", groups);
+    expect(lists.map(({ name }) => name)).toEqual([
+      "Weekly Top Songs", "Your Singers This Week", "Weekly Discoveries",
     ]);
-    const combined = personalizedPlaylists("2026-11-27", ["First", "Second"], [group("a", 10), group("b", 10)], []);
-    expect(combined).toHaveLength(5);
-    expect(combined[0].name).toBe("First & Second · Mix 1");
-    expect(combined[0].songs).toHaveLength(20);
-    expect(personalizedPlaylists("2026-11-27", ["First"], [group("a", 19)], [])).toEqual([]);
-    expect(personalizedPlaylists("2026-11-27", [], [group("a", 20)], [])).toEqual([]);
+    lists.forEach((playlist) => verifyPlaylist(playlist.songs, 20));
+    const all = lists.flatMap((playlist) => playlist.songs);
+    expect(new Set(all.map((track) => track.videoId)).size).toBe(all.length);
   });
 
-  it("excludes heard songs and duplicates while mixing search results", () => {
-    const heard = song("heard");
-    const recommendations = dailyRecommendations("2026-11-27", [
-      [heard, song("a"), song("shared")],
-      [song("b"), song("shared")],
-    ], [listen(heard)]);
-    expect(recommendations.map((track) => track.id).sort()).toEqual(["yt:a", "yt:b", "yt:shared"]);
+  it("merges weekly categories into one capped weekly playlist", () => {
+    const weeklyArchive = mergePlaylists(
+      "Weekly playlist", "2026-12-14", weeklyPlaylists("2026-12-14", groups),
+    );
+    expect(weeklyArchive?.name).toBe("Weekly playlist");
+    verifyPlaylist(weeklyArchive!.songs, 20);
   });
 
-  it("changes the order by day and limits the mix to 24 tracks", () => {
-    const group = Array.from({ length: 30 }, (_, index) => song(String(index)));
-    const first = dailyRecommendations("2026-11-27", [group], []);
-    const next = dailyRecommendations("2026-11-28", [group], []);
-    expect(first).toHaveLength(24);
-    expect(next).toHaveLength(24);
-    expect(first[0].id).not.toBe(next[0].id);
+  it("limits overlap between weekly playlists and daily mixes to twenty percent", () => {
+    const daily = dailyPlaylists("2026-12-18", groups, 0).flatMap((playlist) => playlist.songs);
+    const weekly = weeklyPlaylists("2026-12-14", groups, [daily]).flatMap((playlist) => playlist.songs);
+    const dailyIds = new Set(daily.map((track) => track.videoId));
+    const overlap = weekly.filter((track) => dailyIds.has(track.videoId)).length;
+    expect(overlap).toBeLessThanOrEqual(Math.floor(weekly.length * 0.2));
   });
 
-  it("uses known tracks if search returns no unheard songs", () => {
-    const heard = song("heard");
-    expect(dailyRecommendations("2026-11-27", [[heard, heard]], [listen(heard)])).toEqual([heard]);
-    expect(dailyRecommendations("2026-11-27", [[]], [])).toEqual([]);
+  it("builds a weekend replay without repeating the daily or earlier weekly songs", () => {
+    const daily = dailyPlaylists("2026-12-18", groups, 0).map((playlist) => playlist.songs);
+    const previousWeekly = weeklyPlaylists("2026-12-14", groups).flatMap((playlist) => playlist.songs);
+    const replay = weekendReplay("2026-12-14", groups, daily, previousWeekly);
+    expect(replay?.name).toBe("Weekend Replay");
+    expect(replay?.songs).toHaveLength(20);
+    const reserved = new Set([...daily, previousWeekly].flat().map((track) => track.videoId));
+    expect(replay?.songs.every((track) => !reserved.has(track.videoId))).toBe(true);
   });
 
-  it("keeps the first occurrence of repeated songs and filters unknown and long durations", () => {
-    const first = { ...song("one", "Artist"), title: "Title", duration: 599 };
-    const duplicate = { ...song("another", "artist"), title: "title", duration: 100 };
-    const long = { ...song("long"), duration: 600 };
-    const unknown = song("unknown");
-    expect(uniqueSongs([first, first, duplicate, long])).toEqual([first, long]);
-    expect(shortSongs([first, duplicate, long, unknown])).toEqual([first]);
-    expect(shortSongs([{ ...first, duration: undefined }, first])).toEqual([first]);
-    expect(longSongsLast([long, first, unknown])).toEqual([first, unknown, long]);
-  });
-
-  it("builds four daily playlists with ten unique short songs each when enough songs exist", () => {
-    const tracks = Array.from({ length: 25 }, (_, index) => ({ ...song(String(index)), duration: 180 }));
-    const picks = pickPlaylists(tracks, "2026-11-27");
+  it("builds four top-pick lists without repeats across lists or any daily mix", () => {
+    const daily = dailyPlaylists("2026-12-18", groups, 0);
+    const picks = topPicks("2026-12-18", groups, daily.map((playlist) => playlist.songs));
     expect(picks).toHaveLength(4);
-    for (const playlist of picks) {
-      expect(playlist).toHaveLength(10);
-      expect(new Set(playlist.map((track) => track.id)).size).toBe(10);
-      expect(playlist.every((track) => track.duration! < 600)).toBe(true);
-    }
-    expect(pickPlaylists(tracks.slice(0, 9), "2026-11-27")).toEqual([]);
-    expect(new Set(pickPlaylists(tracks.slice(0, 10), "2026-11-27").map((list) => list[0].id)).size).toBe(4);
-    expect(pickPlaylists(tracks, "2026-11-28")).not.toEqual(picks);
+    expect(picks[0][0].artist.startsWith("Singer ")).toBe(true);
+    picks.forEach((playlist) => {
+      expect(playlist.length).toBeGreaterThanOrEqual(8);
+      expect(playlist.length).toBeLessThanOrEqual(9);
+      verifyPlaylist(playlist, playlist.length);
+    });
+    const pickedIds = picks.flatMap((playlist) => playlist.map((track) => track.videoId));
+    expect(new Set(pickedIds).size).toBe(pickedIds.length);
+    expect(pickedIds.some((id) => daily.some((playlist) => playlist.songs.some((track) => track.videoId === id)))).toBe(false);
+  });
+
+  it("rotates the first top-pick position between mix days", () => {
+    const first = topPicks("2026-12-18", groups, []);
+    const next = topPicks("2026-12-19", groups, []);
+    expect(first[0][0].videoId).not.toBe(next[0][0].videoId);
+  });
+
+  it("builds only language and trending style picks for new users without chosen singers", () => {
+    const newUserGroups = [
+      ...groups.filter((item) => item.tier !== "Favourite"),
+      group("Trending", "", "trending", 30),
+    ];
+    const picks = topPicks("2026-12-18", newUserGroups, []);
+    expect(picks).toHaveLength(2);
+    picks.forEach((list) => {
+      expect(list.length).toBeGreaterThanOrEqual(8);
+      expect(list.length).toBeLessThanOrEqual(9);
+      verifyPlaylist(list, list.length);
+    });
+  });
+
+  it("normalises title variants and artist aliases for song identity", () => {
+    const first = song("one", "Sony Music", "A. R. Rahman - Song Name (Official Video) | T-Series");
+    const duplicate = song("two", "T-Series", "AR Rahman - Song Name lyrics (slowed remix) (From Film)");
+    expect(songKey(first, "A. R. Rahman")).toBe(songKey(duplicate, "AR Rahman"));
+    expect(shortSongs([first, duplicate])).toEqual([first]);
+  });
+
+  it("includes songs from ninety seconds through eight minutes in mix candidates", () => {
+    const short = song("short", "Singer");
+    const minBoundary = song("min", "Singer", "Minimum", 90);
+    const maxBoundary = song("max", "Singer", "Maximum", 480);
+    const tooShort = song("too-short", "Singer", "Too short", 89);
+    const tooLong = song("too-long", "Singer", "Too long", 481);
+    const unknown = { ...song("unknown", "Singer"), duration: undefined };
+    expect(shortSongs([short, minBoundary, maxBoundary, tooShort, tooLong, unknown]))
+      .toEqual([short, minBoundary, maxBoundary]);
+    expect(longSongsLast([tooLong, short, unknown])).toEqual([short]);
+  });
+
+  it("starts weekly playlists on Monday", () => {
+    expect(weekStart("2026-12-18")).toBe("2026-12-14");
+    expect(weekStart("2026-12-14")).toBe("2026-12-14");
   });
 });

@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
-import { HistoryList, RecommendedPlaylist, RecommendedPlaylistView } from "./views";
+import { RecommendedPlaylist } from "./RecommendedPlaylist";
+import { HistoryList, RecommendedPlaylistView } from "./views";
 
 vi.mock("@/features/library", () => ({
   useLibrary: () => ({ savePlaylist: vi.fn(), isLiked: () => false, toggleLike: vi.fn() }),
@@ -28,7 +29,7 @@ describe("recommended playlist page", () => {
   describe("listening history", () => {
     const songs = Array.from({ length: 7 }, (_, index) => ({
       id: `yt:${index}`, source: "youtube" as const, videoId: String(index),
-      title: `Song ${index + 1}`, artist: "Artist",
+      title: `Song ${index + 1}`, artist: "Artist", duration: 180,
     }));
 
     it("initially shows five songs in a scrollable region with a view-more button", () => {
