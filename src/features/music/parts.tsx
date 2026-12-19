@@ -3,6 +3,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { usePlayer } from "@/features/player";
 import type { Source } from "@/features/player";
 import { useLibrary } from "@/features/library";
+import { isAllowedTrack } from "@/shared/duration";
 import { fmt } from "@/shared/hooks";
 import type { Song } from "@/shared/types";
 import {
@@ -148,8 +149,9 @@ export function TrackList({
 }: { songs: Song[]; source: Source; onRemove?: (song: Song) => void; empty?: ReactNode }) {
   const { current, playing, playQueue } = usePlayer();
   const [menu, setMenu] = useState<Song | null>(null);
+  const allowedSongs = songs.filter(isAllowedTrack);
 
-  if (!songs.length) return <div className="empty">{empty ?? "Nothing here yet."}</div>;
+  if (!allowedSongs.length) return <div className="empty">{empty ?? "Nothing here yet."}</div>;
 
   return (
     <>
@@ -157,14 +159,14 @@ export function TrackList({
         <div className="track head" aria-hidden="true">
           <span className="idx">#</span><span>Title</span><span /><span className="dur">Time</span><span />
         </div>
-        {songs.map((s, i) => {
+        {allowedSongs.map((s, i) => {
           const isCur = current?.id === s.id;
           return (
             <div
               key={`${s.id}-${i}`} role="listitem" tabIndex={0}
               className={`track ${isCur ? "cur" : ""}`}
-              onClick={() => playQueue(songs, i, source)}
-              onKeyDown={(e) => { if (e.key === "Enter") playQueue(songs, i, source); }}
+              onClick={() => playQueue(allowedSongs, i, source)}
+              onKeyDown={(e) => { if (e.key === "Enter") playQueue(allowedSongs, i, source); }}
             >
               <span className="idx">{isCur && playing ? <i className="eq" aria-label="Playing"><b /><b /><b /></i> : i + 1}</span>
               <span className="who">

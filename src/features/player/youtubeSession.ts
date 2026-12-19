@@ -6,6 +6,11 @@ interface PlayerEvents {
   onError: () => void;
 }
 
+export function toggleYouTubePlayer(player: YTPlayer): void {
+  if (player.getPlayerState() === 1) player.pauseVideo();
+  else player.playVideo();
+}
+
 export function createYouTubeSession(loadApi: () => Promise<YTNamespace>, events: PlayerEvents) {
   let disposed = false;
   let host: HTMLDivElement | null = null;

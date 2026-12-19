@@ -7,6 +7,7 @@ import { db } from "@/services/firebase";
 import { useToast } from "@/shared/Toast";
 import type { Singer, UserPreferences } from "@/shared/types";
 import { isValidPreferences } from "./validation";
+import { setChosenSingerTaste } from "@/features/music/taste";
 
 interface PreferencesValue {
   preferences: UserPreferences;
@@ -52,9 +53,16 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     const ref = doc(db, "users", uid, "recommendationData", "preferences");
     return onSnapshot(ref, { includeMetadataChanges: true }, (snapshot) => {
       const value = snapshot.data();
+      if (snapshot.metadata.fromCache && !snapshot.exists()) {
+        setLoaded(false);
+        setSynced(false);
+        setError("Waiting to confirm your preferences with the server.");
+        return;
+      }
       const next: UserPreferences = snapshot.exists() ? {
         languages: Array.isArray(value?.languages) ? value.languages : [],
         singers: Array.isArray(value?.singers) ? value.singers : [],
+        ...(typeof value?.region === "string" ? { region: value.region } : {}),
         onboardingDone: value?.onboardingDone === true,
         updatedAt: typeof value?.updatedAt === "number" ? value.updatedAt : 0,
       } : defaultPreferences;
@@ -64,7 +72,7 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       setError("");
     }, (failure: FirestoreError) => {
       console.error("Could not load preferences:", failure);
-      setLoaded(true);
+      setLoaded(false);
       setSynced(false);
       setError("Couldn't load your language and singer preferences.");
     });
@@ -72,23 +80,34 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
 
   const savePreferences = useCallback(async (value: Partial<UserPreferences>) => {
     if (!uid) return;
-    const next = { ...preferences, ...value, updatedAt: Date.now() };
-    if (!isValidPreferences(next)) {
-      toast("Choose at least one language and no more than 5 singers.");
-      throw new Error("Invalid preferences.");
-    }
+    const updatedAt = Date.now();
     try {
       await runTransaction(db, async (transaction) => {
         const ref = doc(db, "users", uid, "recommendationData", "preferences");
         const snapshot = await transaction.get(ref);
-        transaction.set(ref, { ...(snapshot.data() ?? {}), ...next });
+        const current = snapshot.data() ?? {};
+        const currentPreferences: UserPreferences = {
+          languages: Array.isArray(current.languages) ? current.languages : [],
+          singers: Array.isArray(current.singers) ? current.singers : [],
+          ...(typeof current.region === "string" ? { region: current.region } : {}),
+          onboardingDone: current.onboardingDone === true,
+          updatedAt: typeof current.updatedAt === "number" ? current.updatedAt : 0,
+        };
+        const next: UserPreferences = { ...currentPreferences, ...value, updatedAt };
+        if (!isValidPreferences(next)) throw new Error("Choose at least one language and no more than 5 singers.");
+        transaction.set(ref, { ...value, updatedAt }, { merge: true });
       });
+      if (value.singers) {
+        await setChosenSingerTaste(uid, value.singers.map((singer) => singer.name));
+      }
     } catch (failure) {
       console.error("Could not save preferences:", failure);
-      toast("Couldn't save your preferences.");
+      toast(failure instanceof Error && failure.message.startsWith("Choose ")
+        ? failure.message
+        : "Couldn't save your preferences.");
       throw failure;
     }
-  }, [uid, preferences, toast]);
+  }, [uid, toast]);
 
   const setLanguages = useCallback((languages: string[]) => savePreferences({ languages }), [savePreferences]);
   const setSingers = useCallback((singers: Singer[]) => savePreferences({ singers }), [savePreferences]);

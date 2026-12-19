@@ -388,6 +388,12 @@ svg { flex: none; }
 .day-chip { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); }
 .day-chip span { color: var(--muted); font-size: 12px; }
 .settings-accordion { display: grid; gap: 8px; }
+.settings-accordion details { border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); padding: 12px; }
+.settings-accordion summary { cursor: pointer; font-weight: 700; }
+.settings-content { display: grid; gap: 8px; margin-top: 12px; }
+.settings-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.settings-row select { max-width: 46%; }
+.audio-accordion { margin-top: 12px; }
 .settings-row { min-height: 44px; display: flex; align-items: center; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); color: inherit; text-decoration: none; }
 .settings-row > span { display: grid; gap: 3px; }
 .settings-row small { color: var(--muted); }

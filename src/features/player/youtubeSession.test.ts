@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { YTNamespace, YTPlayer } from "@/features/music/youtube";
-import { createYouTubeSession } from "./youtubeSession";
+import { createYouTubeSession, toggleYouTubePlayer } from "./youtubeSession";
 
 type Options = ConstructorParameters<YTNamespace["Player"]>[1];
 
@@ -52,6 +52,24 @@ describe("YouTube player session", () => {
     expect(remove).toHaveBeenCalledOnce();
     players[0].options.events?.onStateChange?.({ data: 1 });
     expect(callbacks.onStateChange).not.toHaveBeenCalled();
+  });
+
+  it("starts a restored track when Play is pressed before the iframe is ready", async () => {
+    const { api, callbacks, players } = setup();
+    const session = createYouTubeSession(() => Promise.resolve(api), callbacks);
+    const loading = session.ensure();
+    const playWhenReady = session.ensure().then(toggleYouTubePlayer);
+
+    await Promise.resolve();
+    players[0].options.events?.onReady?.();
+    await loading;
+    await playWhenReady;
+    expect(players[0].playVideo).toHaveBeenCalledOnce();
+
+    players[0].getPlayerState.mockReturnValue(1);
+    toggleYouTubePlayer(players[0]);
+    expect(players[0].pauseVideo).toHaveBeenCalledOnce();
+    session.dispose();
   });
 
   it("does not create a player if the session ends before the API loads", async () => {

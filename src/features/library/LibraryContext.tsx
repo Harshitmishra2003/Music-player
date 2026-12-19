@@ -5,7 +5,9 @@ import { db } from "@/services/firebase";
 import { useAuth } from "@/features/auth";
 import { useToast } from "@/shared/Toast";
 import type { Playlist, Song } from "@/shared/types";
+import { isAllowedTrack } from "@/shared/duration";
 import { cleanSong, likedSaveErrorMessage, toggleLikedSongs } from "./likedSongs";
+import { recordTasteEvent } from "@/features/music/taste";
 
 interface LibraryValue {
   /** Every playlist of the signed-in user (including "Liked songs"). */
@@ -77,7 +79,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
             userId: data.userId,
             kind: data.kind ?? "user",
             createdAt: data.createdAt ?? 0,
-            songs: ((data.songs ?? []) as Partial<Song>[]).map(normalise),
+            songs: ((data.songs ?? []) as Partial<Song>[]).map(normalise).filter(isAllowedTrack),
           } as Playlist;
         });
         next.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
@@ -112,8 +114,12 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     return true;
   };
 
-  const run = async (fn: () => Promise<unknown>) => {
-    try { await fn(); } catch (e) { console.error(e); toast("Couldn't save that. Please try again."); }
+  const run = async (fn: () => Promise<unknown>): Promise<boolean> => {
+    try { await fn(); return true; } catch (error) {
+      console.error(error);
+      toast("Couldn't save that. Please try again.");
+      return false;
+    }
   };
 
   const addLocal = useCallback((files: FileList | File[]) => {
@@ -140,6 +146,12 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       await setDoc(doc(db, "playlists", `liked_${user.uid}`), {
         name: "Liked songs", userId: user.uid, kind: "liked", createdAt: 0, songs,
       });
+      if (!has) {
+        void recordTasteEvent(user.uid, { type: "like", song }).catch((error: unknown) => {
+          console.error("Could not update taste after liking:", error);
+          toast("Couldn't update your learned music taste.");
+        });
+      }
       toast(has ? "Removed from Liked songs" : "Added to Liked songs");
     } catch (error) {
       console.error("Could not save Liked songs:", error);
@@ -158,7 +170,13 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       });
       id = ref.id;
     });
-    if (id) toast(`Created “${name.trim()}”`);
+    if (id) {
+      toast(`Created “${name.trim()}”`);
+      if (firstSong) void recordTasteEvent(user.uid, { type: "playlist-add", song: firstSong }).catch((error: unknown) => {
+        console.error("Could not update taste after playlist creation:", error);
+        toast("Couldn't update your learned music taste.");
+      });
+    }
     return id;
   };
 
@@ -167,6 +185,12 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     try {
       const ref = await addDoc(collection(db, "playlists"), {
         name, userId: user.uid, kind: "user", createdAt: Date.now(), songs: songs.map(cleanSong),
+      });
+      songs.forEach((song) => {
+        void recordTasteEvent(user.uid, { type: "playlist-add", song }).catch((error: unknown) => {
+          console.error("Could not update taste after playlist creation:", error);
+          toast("Couldn't update your learned music taste.");
+        });
       });
       toast(`Created “${name}”`);
       return ref.id;
@@ -182,11 +206,16 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   };
 
   const addToPlaylist = async (id: string, song: Song) => {
-    if (!canSave(song)) return;
+    if (!canSave(song) || !user) return;
     const list = lists.find((l) => l.id === id);
     if (!list) return;
     if (list.songs.some((s) => s.id === song.id)) { toast(`Already in “${list.name}”`); return; }
-    await run(() => updateDoc(doc(db, "playlists", id), { songs: [...list.songs, cleanSong(song)] }));
+    const saved = await run(() => updateDoc(doc(db, "playlists", id), { songs: [...list.songs, cleanSong(song)] }));
+    if (!saved) return;
+    void recordTasteEvent(user.uid, { type: "playlist-add", song }).catch((error: unknown) => {
+      console.error("Could not update taste after playlist add:", error);
+      toast("Couldn't update your learned music taste.");
+    });
     toast(`Added to “${list.name}”`);
   };
 
