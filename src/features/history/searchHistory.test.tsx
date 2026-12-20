@@ -121,7 +121,7 @@ describe("daily mix persistence", () => {
   const storedPlaylists = (items: NonNullable<DailyMix["playlists"]>) => items.map(({ name, songs: tracks }) => ({
     name, songs: tracks.map(storedSong),
   }));
-  const storedPicks = topPicks.map((list) => list.map(storedSong));
+  const storedPicks = topPicks.map((list) => ({ songs: list.map(storedSong) }));
   const mix: DailyMix = {
     day: "2026-12-03", songs, basedOn: ["Artist"], playlists, topPicks, rulesVersion: 2, singers: ["Artist"], languages: ["en"],
   };
