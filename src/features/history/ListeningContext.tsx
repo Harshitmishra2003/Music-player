@@ -191,6 +191,15 @@ function readStoredSongList(value: unknown): Song[] | null {
   return songs.some((song) => song === null) ? null : songs as Song[];
 }
 
+function readStoredSongLists(value: unknown): Song[][] | null {
+  if (!Array.isArray(value)) return null;
+  const lists = value.map((item) =>
+    Array.isArray(item) ? readStoredSongList(item) :
+      item && typeof item === "object" ? readStoredSongList(item.songs) : null,
+  );
+  return lists.some((list) => list === null) ? null : lists as Song[][];
+}
+
 function readStoredPlaylists(value: unknown): DailyPlaylist[] | null {
   if (!Array.isArray(value)) return null;
   const playlists: DailyPlaylist[] = [];
@@ -308,16 +317,14 @@ export function ListeningProvider({ children }: { children: ReactNode }) {
         .forEach((item) => {
           const value = item.data();
           const playlists = readStoredPlaylists(value.playlists);
-          const topPicks = Array.isArray(value.topPicks)
-            ? value.topPicks.map(readStoredSongList)
-            : null;
+          const topPicks = readStoredSongLists(value.topPicks);
           if (Array.isArray(value.basedOn) && value.basedOn.every((name: unknown) => typeof name === "string")) {
             const playlistsAreValid = !!playlists && isDailyPlaylistCollection(playlists);
             if (!playlistsAreValid) console.warn("Ignoring stale playlists in saved daily mix:", item.id);
             mixes.push({
               day: item.id, songs: playlistsAreValid ? playlists[0].songs : [], basedOn: value.basedOn,
               ...(playlistsAreValid ? { playlists } : {}),
-              ...(topPicks && topPicks.every((list) => !!list) ? { topPicks: topPicks as Song[][] } : {}),
+              ...(topPicks ? { topPicks } : {}),
               ...(Array.isArray(value.trendingSongs) && readStoredSongList(value.trendingSongs)
                 ? { trendingSongs: readStoredSongList(value.trendingSongs)! } : {}),
               ...(typeof value.rulesVersion === "number" ? { rulesVersion: value.rulesVersion } : {}),
@@ -476,7 +483,7 @@ export function ListeningProvider({ children }: { children: ReactNode }) {
     await runTransaction(db, async (transaction) => {
       const snapshot = await transaction.get(ref);
       const playlists = playlistList.map((playlist) => ({ name: playlist.name, songs: playlist.songs.map(storedMixSong) }));
-      const topPicks = mix.topPicks?.map((list) => list.map(storedMixSong));
+      const topPicks = mix.topPicks?.map((songs) => ({ songs: songs.map(storedMixSong) }));
       const trendingSongs = mix.trendingSongs?.map(storedMixSong);
       const existing = snapshot.data() ?? {};
       const singerList = mix.singers ?? mix.basedOn;
