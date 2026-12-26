@@ -17,6 +17,7 @@ import { listeningErrorMessage } from "./listeningError";
 import { clearActivityStats, getActivityStats, recordPlayCount, recordSearchCount } from "./stats";
 import { mixDay } from "./mixDay";
 import { songKey } from "@/features/music/dailyMix";
+import { cleanSongTitle } from "@/shared/songTitle";
 import {
   emptyTaste, migrateActivityStatsToTaste, recordTasteEvent,
 } from "@/features/music/taste";
@@ -97,7 +98,7 @@ interface ListeningValue extends ListeningData {
   recordListen: (song: Song, sourceId?: string) => Promise<void>;
   recordSearch: (query: string) => Promise<void>;
   saveMix: (mix: DailyMix) => Promise<void>;
-  saveWeeklyMix: (mix: WeeklyMix) => Promise<void>;
+  saveWeeklyMix: (mix: WeeklyMix) => Promise<WeeklyMix>;
   retryListening: () => void;
 }
 
@@ -150,7 +151,7 @@ function isYouTubeSong(value: unknown): value is Song {
 
 function storedSong(song: Song): Song {
   return {
-    id: song.id, title: song.title, artist: song.artist, source: "youtube",
+    id: song.id, title: cleanSongTitle(song.title), artist: song.artist, source: "youtube",
     ...(song.videoId ? { videoId: song.videoId } : {}),
     ...(song.thumbnail ? { thumbnail: song.thumbnail } : {}),
     ...(song.duration !== undefined ? { duration: song.duration } : {}),
@@ -163,7 +164,7 @@ function storedSong(song: Song): Song {
 function storedMixSong(song: Song): Pick<Song, "videoId" | "title" | "artist" | "duration" | "thumbnail"> {
   return {
     videoId: song.videoId ?? song.id.replace(/^yt:/, ""),
-    title: song.title,
+    title: cleanSongTitle(song.title),
     artist: song.artist,
     ...(song.thumbnail ? { thumbnail: song.thumbnail } : {}),
     ...(song.duration !== undefined ? { duration: song.duration } : {}),
@@ -179,7 +180,7 @@ function readStoredSong(value: unknown): Song | null {
   const duration = typeof song.duration === "number" ? song.duration : undefined;
   if (!isSongDurationAllowed(duration)) return null;
   return {
-    id: `yt:${videoId}`, videoId, source: "youtube", title: song.title, artist: song.artist,
+    id: `yt:${videoId}`, videoId, source: "youtube", title: cleanSongTitle(song.title), artist: song.artist,
     ...(typeof song.thumbnail === "string" ? { thumbnail: song.thumbnail } : {}),
     duration,
   };
@@ -236,6 +237,15 @@ function isDailyPlaylistCollection(value: unknown): value is DailyPlaylist[] {
         return true;
       }));
     })();
+}
+
+function readStoredWeeklyMix(weekStart: string, value: Record<string, unknown>): WeeklyMix | null {
+  const playlists = readStoredPlaylists(value.playlists);
+  if (!playlists || !isDailyPlaylistCollection(playlists) ||
+      !Array.isArray(value.singers) || !value.singers.every((name: unknown) => typeof name === "string") ||
+      !Array.isArray(value.languages) || !value.languages.every((language: unknown) => typeof language === "string") ||
+      typeof value.rulesVersion !== "number") return null;
+  return { weekStart, playlists, singers: value.singers, languages: value.languages, rulesVersion: value.rulesVersion };
 }
 
 function sameSet(left: unknown, right: unknown): boolean {
@@ -300,7 +310,10 @@ export function ListeningProvider({ children }: { children: ReactNode }) {
       snapshot.forEach((item) => {
         const value = item.data();
         if (typeof value.day === "string" && typeof value.playedAt === "number" && isYouTubeSong(value.song)) {
-          history.push({ id: item.id, day: value.day, playedAt: value.playedAt, song: value.song });
+          history.push({
+            id: item.id, day: value.day, playedAt: value.playedAt,
+            song: { ...value.song, title: cleanSongTitle(value.song.title) },
+          });
         } else {
           console.warn("Skipping invalid listening history entry:", item.id);
         }
@@ -347,16 +360,9 @@ export function ListeningProvider({ children }: { children: ReactNode }) {
         .sort((left, right) => right.id.localeCompare(left.id))
         .slice(0, WEEKLY_MIX_HISTORY_COUNT)
         .forEach((item) => {
-          const value = item.data();
-          const playlists = readStoredPlaylists(value.playlists);
-          if (playlists && isDailyPlaylistCollection(playlists) &&
-              Array.isArray(value.singers) && value.singers.every((name: unknown) => typeof name === "string") &&
-              Array.isArray(value.languages) && value.languages.every((language: unknown) => typeof language === "string") &&
-              typeof value.rulesVersion === "number") {
-            weeklyMixes.push({
-              weekStart: item.id, playlists, singers: value.singers, languages: value.languages,
-              rulesVersion: value.rulesVersion,
-            });
+          const mix = readStoredWeeklyMix(item.id, item.data());
+          if (mix) {
+            weeklyMixes.push(mix);
           } else {
             console.warn("Ignoring invalid saved weekly mixes:", item.id);
           }
@@ -486,10 +492,12 @@ export function ListeningProvider({ children }: { children: ReactNode }) {
       const topPicks = mix.topPicks?.map((songs) => ({ songs: songs.map(storedMixSong) }));
       const trendingSongs = mix.trendingSongs?.map(storedMixSong);
       const existing = snapshot.data() ?? {};
+      const existingPlaylists = readStoredPlaylists(existing.playlists);
+      if (snapshot.exists() && existingPlaylists && isDailyPlaylistCollection(existingPlaylists)) return;
       const singerList = mix.singers ?? mix.basedOn;
       const invalidExistingData = existing && (
         !Array.isArray(existing.basedOn) || !existing.basedOn.every((name: unknown) => typeof name === "string") ||
-        !isDailyPlaylistCollection(readStoredPlaylists(existing.playlists) ?? [])
+        !isDailyPlaylistCollection(existingPlaylists ?? [])
       );
       const changed = existing && (
         invalidExistingData ||
@@ -518,25 +526,19 @@ export function ListeningProvider({ children }: { children: ReactNode }) {
     if (!isDailyPlaylistCollection(mix.playlists)) {
       throw new Error("Weekly mixes must contain three to six valid playlists.");
     }
-    const playlistList = mix.playlists;
     const ref = doc(db, "users", uid, "weeklyMixes", mix.weekStart);
-    await runTransaction(db, async (transaction) => {
+    return runTransaction(db, async (transaction) => {
       const snapshot = await transaction.get(ref);
-      const existing = snapshot.data() ?? {};
-      const existingPlaylists = readStoredPlaylists(existing.playlists);
-      const changed = snapshot.exists() && (
-        existing.rulesVersion !== mix.rulesVersion ||
-        !sameSet(existing.singers ?? [], mix.singers) ||
-        !sameSet(existing.languages ?? [], mix.languages) ||
-        !existingPlaylists || existingPlaylists.length !== playlistList.length ||
-        existingPlaylists.some((playlist, index) => playlist.name !== playlistList[index]?.name)
-      );
-      if (!snapshot.exists() || changed) {
-        transaction.set(ref, {
-          playlists: playlistList.map((playlist) => ({ name: playlist.name, songs: playlist.songs.map(storedMixSong) })),
-          rulesVersion: mix.rulesVersion, singers: mix.singers, languages: mix.languages,
-        });
-      }
+      const existing = snapshot.exists() ? readStoredWeeklyMix(mix.weekStart, snapshot.data()) : null;
+      if (existing) return existing;
+      const data = {
+        playlists: mix.playlists.map((playlist) => ({ name: playlist.name, songs: playlist.songs.map(storedMixSong) })),
+        rulesVersion: mix.rulesVersion, singers: mix.singers, languages: mix.languages,
+      };
+      const saved = readStoredWeeklyMix(mix.weekStart, data);
+      if (!saved) throw new Error("Weekly mixes contain invalid stored songs.");
+      transaction.set(ref, data);
+      return saved;
     });
   }, [uid]);
 

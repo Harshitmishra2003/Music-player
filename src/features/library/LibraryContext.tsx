@@ -6,6 +6,7 @@ import { useAuth } from "@/features/auth";
 import { useToast } from "@/shared/Toast";
 import type { Playlist, Song } from "@/shared/types";
 import { isAllowedTrack } from "@/shared/duration";
+import { cleanSongTitle } from "@/shared/songTitle";
 import { cleanSong, likedSaveErrorMessage, toggleLikedSongs } from "./likedSongs";
 import { recordTasteEvent } from "@/features/music/taste";
 
@@ -40,19 +41,23 @@ export function useLibrary(): LibraryValue {
 }
 
 /** Songs saved by the old version have no id/source — normalise them. */
-const normalise = (s: Partial<Song> & { src?: string }, i: number): Song => ({
-  id: s.id ?? (s.videoId ? `yt:${s.videoId}` : `legacy:${i}:${s.title ?? ""}`),
-  title: s.title ?? "Untitled",
-  artist: s.artist ?? "",
-  source: s.source ?? (s.videoId ? "youtube" : "local"),
-  videoId: s.videoId,
-  src: s.src,
-  thumbnail: s.thumbnail,
-  duration: s.duration,
-  description: s.description,
-  language: s.language,
-  kind: s.kind,
-});
+const normalise = (s: Partial<Song> & { src?: string }, i: number): Song => {
+  const source = s.source ?? (s.videoId ? "youtube" : "local");
+  const title = s.title ?? "Untitled";
+  return {
+    id: s.id ?? (s.videoId ? `yt:${s.videoId}` : `legacy:${i}:${title}`),
+    title: source === "youtube" ? cleanSongTitle(title) : title,
+    artist: s.artist ?? "",
+    source,
+    videoId: s.videoId,
+    src: s.src,
+    thumbnail: s.thumbnail,
+    duration: s.duration,
+    description: s.description,
+    language: s.language,
+    kind: s.kind,
+  };
+};
 
 export function LibraryProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();

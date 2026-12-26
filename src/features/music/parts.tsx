@@ -5,6 +5,7 @@ import type { Source } from "@/features/player";
 import { useLibrary } from "@/features/library";
 import { isAllowedTrack } from "@/shared/duration";
 import { fmt } from "@/shared/hooks";
+import { cleanSongTitle } from "@/shared/songTitle";
 import type { Song } from "@/shared/types";
 import {
   CloseIcon, HeartIcon, MoreIcon, MusicIcon, PlusIcon, VolumeIcon, VolumeLowIcon, VolumeMuteIcon,
@@ -161,6 +162,7 @@ export function TrackList({
         </div>
         {allowedSongs.map((s, i) => {
           const isCur = current?.id === s.id;
+          const title = cleanSongTitle(s.title);
           return (
             <div
               key={`${s.id}-${i}`} role="listitem" tabIndex={0}
@@ -171,11 +173,11 @@ export function TrackList({
               <span className="idx">{isCur && playing ? <i className="eq" aria-label="Playing"><b /><b /><b /></i> : i + 1}</span>
               <span className="who">
                 <Art song={s} />
-                <span className="txt" title={s.description || undefined}><b>{s.title}</b><span>{s.artist}</span></span>
+                <span className="txt" title={s.description || undefined}><b>{title}</b><span>{s.artist}</span></span>
               </span>
               <LikeButton song={s} className="row-like" />
               <span className="dur">{s.duration ? fmt(s.duration) : ""}</span>
-              <button className="icon-btn" aria-label={`More options for ${s.title}`}
+              <button className="icon-btn" aria-label={`More options for ${title}`}
                 onClick={(e) => { e.stopPropagation(); setMenu(s); }}>
                 <MoreIcon />
               </button>

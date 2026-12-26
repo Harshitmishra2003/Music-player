@@ -7,14 +7,16 @@ import type { DailyMix, DailyPlaylist, WeeklyMix } from "@/features/history";
 import { mixWeekStart } from "@/features/history/mixDay";
 import { usePreferencesOptional } from "@/features/preferences";
 import { isSongDurationAllowed } from "@/shared/duration";
-import { MAX_MIX_COUNT, MAX_SONGS_PER_MIX, MIN_MIX_COUNT, MIN_SONGS_PER_MIX } from "@/shared/mixConstants";
+import {
+  MAX_MIX_COUNT, MAX_SONGS_PER_MIX, MIN_MIX_COUNT, MIN_SONGS_PER_MIX, TOP_PICKS_SONG_COUNT,
+} from "@/shared/mixConstants";
 import type { Singer, Song } from "@/shared/types";
 import {
   hasYouTubeKey, isDailyQuotaExhausted, isYouTubeQuotaError, isYouTubeSearchLimitError, searchSongs, trendingSongs,
 } from "./youtube";
 import {
   dailyPlaylists as buildDaily, shortSongs, songKey, topPicks as buildTopPicks,
-  rotation, weekendReplay as buildWeekendReplay, weeklyPlaylists as buildWeekly,
+  rotation, weeklyPlaylists as buildWeekly,
 } from "./dailyMix";
 import type { SongGroup } from "./dailyMix";
 
@@ -22,7 +24,6 @@ export const RULES_VERSION = 4;
 const EMPTY_SINGERS: Singer[] = [];
 const EMPTY_LANGUAGES: string[] = [];
 const PREFERENCE_DEBOUNCE_MS = 3_000;
-const SOFT_REFRESH_COOLDOWN_MS = 3 * 60 * 60_000;
 const LABEL_ARTIST = /\b(?:t[\s-]?series|zee\s+music|saregama|sony(?:\s+music)?|tips(?:\s+official)?|universal\s+music|warner\s+music|atlantic\s+records?|motown|bmg|believe\s+music|geet\s+mp3|white\s+hill|speed\s+records?|times\s+music|eros\s+music|lahari\s+music|think\s+music|madhura\s+audio|aditya\s+music|panorama\s+music|gem\s+tunes|island\s+records?)\b/i;
 
 export interface Mixes {
@@ -61,7 +62,7 @@ interface MixInput {
   currentSong?: Song;
   key: string;
   saveMix: (mix: DailyMix) => Promise<void>;
-  saveWeeklyMix: (mix: WeeklyMix) => Promise<void>;
+  saveWeeklyMix: (mix: WeeklyMix) => Promise<WeeklyMix>;
 }
 
 interface MixServices {
@@ -175,12 +176,27 @@ function isValidPlaylists(value: unknown, singerCount = 3, capRatio = singerCoun
 }
 
 function isValidTopPicks(value: unknown): value is Song[][] {
-  return Array.isArray(value) && (value.length === 2 || value.length === 4) && value.every((list) =>
-    Array.isArray(list) && list.length >= 8 && list.length <= 9 &&
+  return Array.isArray(value) && value.length === 1 && value.every((list) =>
+    Array.isArray(list) && list.length === TOP_PICKS_SONG_COUNT &&
     list.every((song: unknown) => !!song && typeof song === "object" &&
       "id" in song && typeof song.id === "string" && "source" in song && song.source === "youtube" &&
       "duration" in song && typeof song.duration === "number" && isSongDurationAllowed(song.duration))) &&
     uniqueSongLists(value);
+}
+
+function isValidLegacyTopPicks(value: unknown): value is Song[][] {
+  return Array.isArray(value) && (value.length === 2 || value.length === 4) && value.every((list) =>
+    Array.isArray(list) && list.length >= 8 && list.length <= 9 &&
+    list.every((song: unknown) => !!song && typeof song === "object" &&
+      "id" in song && typeof song.id === "string" && "source" in song && song.source === "youtube" &&
+      "duration" in song && typeof song.duration === "number" && isSongDurationAllowed(song.duration)));
+}
+
+function savedTopPicks(value: unknown): Song[][] | null {
+  if (isValidTopPicks(value)) return value;
+  if (!isValidLegacyTopPicks(value)) return null;
+  const songs = value.flat().slice(0, TOP_PICKS_SONG_COUNT);
+  return songs.length === TOP_PICKS_SONG_COUNT && uniqueSongLists([songs]) ? [songs] : null;
 }
 
 function uniqueSongLists(playlists: Song[][] | DailyPlaylist[]): boolean {
@@ -219,10 +235,6 @@ export function preferenceSetKey(singers: string[], languages: string[]): string
   });
 }
 
-export function softRefreshThresholdMet(plays: number, searches: number): boolean {
-  return plays >= 5 || searches >= 2;
-}
-
 export function isVerifiedSingerSong(song: Song, singer: string): boolean {
   const expected = normalise(singer);
   if (!expected) return false;
@@ -231,18 +243,6 @@ export function isVerifiedSingerSong(song: Song, singer: string): boolean {
   const verifiedChannel = (song.artistChannelType === "topic" || song.artistChannelType === "vevo") &&
     (artist === expected || artist.includes(expected));
   return verifiedChannel || title.includes(expected);
-}
-
-function preferencesMatch(value: { singers?: string[]; languages?: string[] } | undefined, singers: string[], languages: string[]): boolean {
-  if (!value || !Array.isArray(value.singers) || !value.singers.every((name) => typeof name === "string") ||
-      !Array.isArray(value.languages) || !value.languages.every((language) => typeof language === "string")) return false;
-  const equalSet = (left: string[], right: string[]) => {
-    const sortedLeft = left.map(normalise).sort();
-    const sortedRight = right.map(normalise).sort();
-    return sortedLeft.length === sortedRight.length &&
-      sortedLeft.every((item, index) => item === sortedRight[index]);
-  };
-  return equalSet(value.singers, singers) && equalSet(value.languages, languages);
 }
 
 function makeGroups(input: {
@@ -299,49 +299,17 @@ async function generateMixesOnce(input: MixInput, services: MixServices): Promis
     uid, today, currentWeek, singerNames, languages, singerLanguages, manualRegion,
     savedMix, savedWeeklyMix, force, softRefresh, playedSongIds, currentSong, key,
   } = input;
-  const dailyMatches = savedMix?.day === today && savedMix.rulesVersion === RULES_VERSION &&
-    preferencesMatch(savedMix, singerNames, languages) &&
-    isValidPlaylists(savedMix.playlists, singerNames.length) && isValidTopPicks(savedMix.topPicks) &&
-    picksExcludeDailyMixes(savedMix.playlists, savedMix.topPicks);
-  const weeklyPreferencesMatch = savedWeeklyMix?.weekStart === currentWeek &&
-    savedWeeklyMix.rulesVersion === RULES_VERSION &&
-    preferencesMatch(savedWeeklyMix, singerNames, languages) && isValidPlaylists(savedWeeklyMix.playlists, 3, 0.2);
-  const friday = new Date(`${today}T12:00:00`).getDay() === 5;
-  const hasWeekendReplay = savedWeeklyMix?.playlists.some((playlist) => playlist.name === "Weekend Replay") ?? false;
-  const weeklyMatches = weeklyPreferencesMatch && (!friday || hasWeekendReplay);
+  const savedPicks = savedTopPicks(savedMix?.topPicks);
+  const hasSavedDailyMix = savedMix?.day === today && isValidPlaylists(savedMix.playlists, 0, 0.4);
+  const cachedTopPicks = hasSavedDailyMix && savedPicks ? savedPicks : [];
+  const weeklyMatches = savedWeeklyMix?.weekStart === currentWeek;
 
-  if (!force && !softRefresh && dailyMatches && weeklyMatches) {
+  if (hasSavedDailyMix && weeklyMatches) {
     return {
-      key, dailyPlaylists: savedMix.playlists!, topPicks: savedMix.topPicks!,
+      key, dailyPlaylists: savedMix.playlists!, topPicks: cachedTopPicks,
       weeklyPlaylists: savedWeeklyMix.playlists, trendingSongs: savedMix.trendingSongs ?? [], error: "",
     };
   }
-  if (!force && !softRefresh && dailyMatches && weeklyPreferencesMatch && friday && !hasWeekendReplay) {
-    let weeklyTopSongs: Song[] = [];
-    try {
-      weeklyTopSongs = await services.weeklyPlays(uid, today);
-    } catch (error) {
-      console.warn("Could not load weekly listening counts for Weekend Replay:", error);
-    }
-    const savedDaily = savedMix.playlists!;
-    const dailySongs = savedDaily.map((playlist) => playlist.songs);
-    const replayGroups: SongGroup[] = [
-      { tier: "Heard", name: "Weekly Top Songs", singer: "", songs: weeklyTopSongs },
-      { tier: "Discover", name: "Your daily mixes", singer: "", songs: savedDaily.flatMap((playlist) => playlist.songs) },
-      { tier: "Searched", name: "Top picks", singer: "", songs: savedMix.topPicks!.flat() },
-      { tier: "Trending", name: "Trending", singer: "", songs: savedMix.trendingSongs ?? [] },
-    ];
-    const replay = buildWeekendReplay(
-      currentWeek, replayGroups, dailySongs, savedWeeklyMix.playlists.flatMap((list) => list.songs),
-    );
-    const weeklyPlaylists = replay ? [...savedWeeklyMix.playlists, replay] : savedWeeklyMix.playlists;
-    if (replay && uid) await input.saveWeeklyMix({ ...savedWeeklyMix, playlists: weeklyPlaylists });
-    return {
-      key, dailyPlaylists: savedMix.playlists!, topPicks: savedMix.topPicks!,
-      trendingSongs: savedMix.trendingSongs ?? [], weeklyPlaylists, error: "",
-    };
-  }
-
   const budget = { uid: uid || "guest", day: today, limit: 5 };
   const discoveredFromSearch: Song[] = [];
   let weeklyTopSongs: Song[] = [];
@@ -422,26 +390,24 @@ async function generateMixesOnce(input: MixInput, services: MixServices): Promis
     weeklyTopSongs, discover, trending,
     discoveryName: `Fresh in ${languages[0] ?? "your languages"}`, languages,
   });
-  const rebuiltDaily = dailyMatches && !force && !softRefresh ? savedMix.playlists! :
+  const rebuiltDaily = hasSavedDailyMix ? savedMix.playlists! :
     buildDaily(today, groups, input.collectionCount);
-  const generatedDaily = softRefresh && savedMix?.playlists
+  const generatedDaily = hasSavedDailyMix ? savedMix.playlists! : softRefresh && savedMix?.playlists
     ? mergeSoftRefresh(rebuiltDaily, savedMix.playlists, playedSongIds, singerNames.length, currentSong)
     : rebuiltDaily;
   const hasGeneratedMixes = softRefresh ? rebuiltDaily.length >= MIN_MIX_COUNT :
     generatedDaily.length >= MIN_MIX_COUNT;
   const dailyPlaylists = generatedDaily.length ? generatedDaily :
     savedMix?.playlists && isValidPlaylists(savedMix.playlists, singerNames.length) ? savedMix.playlists : [];
-  const rebuiltPicks = dailyMatches && !force && !softRefresh ? savedMix.topPicks! :
+  const rebuiltPicks = hasSavedDailyMix ? cachedTopPicks :
     buildTopPicks(today, groups, dailyPlaylists.flatMap((playlist) => playlist.songs));
   const topPicks = rebuiltPicks.length ? rebuiltPicks :
-    savedMix?.topPicks && isValidTopPicks(savedMix.topPicks) &&
-      picksExcludeDailyMixes(dailyPlaylists, savedMix.topPicks) ? savedMix.topPicks : [];
+    !hasSavedDailyMix && savedPicks && picksExcludeDailyMixes(dailyPlaylists, savedPicks) ? savedPicks : [];
   const builtWeekly = weeklyMatches ? savedWeeklyMix.playlists :
     buildWeekly(currentWeek, groups, dailyPlaylists.map(({ songs }) => songs));
-  const weeklyPlaylists = builtWeekly.length ? builtWeekly :
-    savedWeeklyMix?.playlists && isValidPlaylists(savedWeeklyMix.playlists, 3, 0.2) ? savedWeeklyMix.playlists : [];
+  let weeklyPlaylists = weeklyMatches ? savedWeeklyMix.playlists : [];
 
-  if (uid && hasGeneratedMixes && dailyPlaylists.length >= MIN_MIX_COUNT) {
+  if (uid && !hasSavedDailyMix && hasGeneratedMixes && dailyPlaylists.length >= MIN_MIX_COUNT) {
     await input.saveMix({
       day: today, songs: dailyPlaylists[0].songs, basedOn: singerNames, playlists: dailyPlaylists,
       topPicks, trendingSongs: trending, rulesVersion: RULES_VERSION, singers: singerNames, languages,
@@ -449,9 +415,10 @@ async function generateMixesOnce(input: MixInput, services: MixServices): Promis
     });
   }
   if (uid && !weeklyMatches && builtWeekly.length >= MIN_MIX_COUNT) {
-    await input.saveWeeklyMix({
+    const saved = await input.saveWeeklyMix({
       weekStart: currentWeek, playlists: weeklyPlaylists, rulesVersion: RULES_VERSION, singers: singerNames, languages,
     });
+    weeklyPlaylists = saved.playlists;
   }
 
   return {
@@ -475,14 +442,12 @@ export function useMixes(today: string, currentSong?: Song): Mixes {
   const {
     history, mixes, weeklyMixes, taste, mixesLoaded, weeklyMixesLoaded, tasteLoaded,
     searches: savedSearches, searchesLoaded, saveMix, saveWeeklyMix, error: listeningError,
-    activityPlayCount, activitySearchCount, activityPlayedSongIds,
+    activityPlayedSongIds,
   } = useListening();
   const preferenceValue = usePreferencesOptional();
   const preferences = preferenceValue?.preferences;
   const [refreshRevision, setRefreshRevision] = useState(0);
-  const [softRefreshRevision, setSoftRefreshRevision] = useState(0);
   const [manualRefreshDay, setManualRefreshDay] = useState("");
-  const softRefreshDay = useRef("");
   const [state, setState] = useState<GeneratedMixes>({
     key: "", dailyPlaylists: [], weeklyPlaylists: [], topPicks: [], trendingSongs: [], error: "",
   });
@@ -499,7 +464,7 @@ export function useMixes(today: string, currentSong?: Song): Mixes {
   const currentSavedMix = mixes.find((mix) => mix.day === today);
   const currentSavedWeeklyMix = weeklyMixes.find((mix) => mix.weekStart === currentWeek);
   const requestKey = JSON.stringify({
-    uid, today, currentWeek, preferenceKey: debouncedPreferenceKey, refreshRevision, softRefreshRevision,
+    uid, today, currentWeek, preferenceKey: debouncedPreferenceKey, refreshRevision,
   });
   const ready = (!user || preferenceValue?.loaded !== false) &&
     (!user || (mixesLoaded && weeklyMixesLoaded && tasteLoaded && searchesLoaded && libraryLoaded || !!listeningError || !!libraryError));
@@ -541,21 +506,6 @@ export function useMixes(today: string, currentSong?: Song): Mixes {
   }, [preferenceKey, debouncedPreferenceKey]);
 
   useEffect(() => {
-    if (!uid || !softRefreshThresholdMet(activityPlayCount, activitySearchCount)) return;
-    const key = `musicplayer:mix-soft-refresh:${refreshKey(uid, today).split(":").pop()}`;
-    try {
-      const lastRefresh = Number(localStorage.getItem(key) ?? 0);
-      if (lastRefresh && Date.now() - lastRefresh < SOFT_REFRESH_COOLDOWN_MS) return;
-      localStorage.setItem(key, String(Date.now()));
-      softRefreshDay.current = today;
-      const timer = window.setTimeout(() => setSoftRefreshRevision((revision) => revision + 1), 0);
-      return () => window.clearTimeout(timer);
-    } catch (error) {
-      console.warn("Could not save soft-refresh state:", error);
-    }
-  }, [uid, today, activityPlayCount, activitySearchCount]);
-
-  useEffect(() => {
     if (!hasYouTubeKey || !ready || !debouncedPreferenceKey || debouncedPreferenceKey !== preferenceKey) return;
     const snapshot = latest.current;
     const activity = getActivityStats(uid);
@@ -579,7 +529,7 @@ export function useMixes(today: string, currentSong?: Song): Mixes {
       searches, heardArtists: learned.length ? learned : activity.topHeardArtists.filter((name) => !LABEL_ARTIST.test(name)),
       playedSongs, likedSongs: snapshot.likedSongs, collectionCount: snapshot.collectionCount,
       savedMix: snapshot.currentSavedMix, savedWeeklyMix: snapshot.currentSavedWeeklyMix,
-      force: manualRefreshDay === today, softRefresh: softRefreshDay.current === today,
+      force: manualRefreshDay === today, softRefresh: false,
       playedSongIds, currentSong: snapshot.currentSong,
       key: requestKey, saveMix: snapshot.saveMix, saveWeeklyMix: snapshot.saveWeeklyMix,
     };
@@ -599,7 +549,7 @@ export function useMixes(today: string, currentSong?: Song): Mixes {
     return () => { active = false; };
   }, [
     uid, today, currentWeek, ready, requestKey, preferenceKey, debouncedPreferenceKey,
-    refreshRevision, softRefreshRevision, manualRefreshDay, softRefreshDay,
+    refreshRevision, manualRefreshDay,
   ]);
 
   return {

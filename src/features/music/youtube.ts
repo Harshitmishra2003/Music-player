@@ -3,6 +3,7 @@ import { mixDay } from "@/features/history/mixDay";
 import { songKey, uniqueSongs } from "./dailyMix";
 import { isSongDurationAllowed, MIN_SONG_DURATION_SECONDS } from "@/shared/duration";
 import { CURATED_SINGERS } from "@/features/preferences/singers";
+import { cleanSongTitle } from "@/shared/songTitle";
 
 /* ------------------------------------------------------------------ *
  * YouTube Data API v3  (search + trending)
@@ -167,8 +168,7 @@ const decode = (s: string) => {
   return t.value;
 };
 
-const cleanTitle = (s: string) =>
-  decode(s).replace(/\s*[([](official[^)\]]*|lyrics?[^)\]]*|audio[^)\]]*|video[^)\]]*)[)\]]/gi, "").trim();
+const cleanTitle = (s: string) => cleanSongTitle(decode(s));
 
 const seconds = (iso: string) => {
   const m = /PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/.exec(iso ?? "");
@@ -275,7 +275,7 @@ export function searchSongs(
   ttl = DAY_MS,
   cacheOnly = false,
 ): Promise<Song[]> {
-  return cached(`search50-songs-v5:${relevanceLanguage}:${q.toLowerCase()}`, async () => {
+  return cached(`search50-songs-v6:${relevanceLanguage}:${q.toLowerCase()}`, async () => {
     consumeSearchBudget(budget);
     try {
       const found = await call("/search", {
@@ -300,10 +300,10 @@ export interface SearchPage {
 }
 
 export function searchSongsPage(q: string, pageToken = ""): Promise<SearchPage> {
-  return cached(`search-page-songs-v5:${q.toLowerCase()}:${pageToken}`, async () => {
+  return cached(`search-page-songs-v7:${q.toLowerCase()}:${pageToken}`, async () => {
     const found = await call("/search", {
       part: "snippet", type: "video", videoCategoryId: MUSIC_CATEGORY,
-      videoEmbeddable: true, maxResults: 10, q, ...(pageToken ? { pageToken } : {}),
+      videoEmbeddable: true, maxResults: 50, q, ...(pageToken ? { pageToken } : {}),
     });
     const ids = (found.items as { id: { videoId: string } }[]).map((item) => item.id.videoId).join(",");
     const details = ids ? await call("/videos", { part: "snippet,contentDetails,status", id: ids }) : { items: [] };

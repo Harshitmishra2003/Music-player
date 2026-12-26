@@ -49,8 +49,33 @@ describe("YouTube discovery", () => {
     const page = await searchSongsPage("artist", "previous");
     expect(page.songs.map((song) => song.id)).toEqual(["yt:one"]);
     expect(page.nextPageToken).toBe("next");
-    expect(fetch.mock.calls[0][0].searchParams.get("maxResults")).toBe("10");
+    expect(fetch.mock.calls[0][0].searchParams.get("maxResults")).toBe("50");
     expect(fetch.mock.calls[0][0].searchParams.get("pageToken")).toBe("previous");
+  });
+
+  it("removes music video wording from searched song titles", async () => {
+    const items = [
+      video("plain", "Artist - Plain Song Music Video"),
+      video("official", "Artist - Official Song - Official Music Video"),
+      video("bracketed", "Artist - Bracketed Song (Official Music Video)"),
+      video("middle", "So High | Official Music Video | Sidhu Moose Wala ft. BYG BYRD | Humble Music"),
+      video("resolution", "Rabb Wangu (8K Full Video) : Jass Manak", "Artist - Topic"),
+    ];
+    const fetch = vi.fn(async (url: URL) => ({
+      ok: true,
+      json: async () => url.pathname.endsWith("/search")
+        ? { items: items.map(({ id: videoId }) => ({ id: { videoId } })) }
+        : { items },
+    }));
+    vi.stubGlobal("fetch", fetch);
+    const { searchSongsPage } = await import("./youtube");
+    const songs = (await searchSongsPage("artist")).songs;
+
+    expect(songs.find((song) => song.videoId === "plain")?.title).toBe("Artist - Plain Song");
+    expect(songs.find((song) => song.videoId === "official")?.title).toBe("Artist - Official Song");
+    expect(songs.find((song) => song.videoId === "bracketed")?.title).toBe("Artist - Bracketed Song");
+    expect(songs.find((song) => song.videoId === "middle")?.title).toBe("So High | Sidhu Moose Wala ft. BYG BYRD | Humble Music");
+    expect(songs.find((song) => song.videoId === "resolution")?.title).toBe("Rabb Wangu : Jass Manak");
   });
 
   it("uses the preferred language to rank singer searches", async () => {

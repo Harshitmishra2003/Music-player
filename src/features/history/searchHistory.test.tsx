@@ -54,7 +54,7 @@ vi.mock("firebase/firestore", () => ({
   runTransaction: async (_db: unknown, callback: (transaction: unknown) => Promise<void>) => {
     if (state.fail) throw new Error("offline");
     state.runTransaction();
-    await callback({
+    return callback({
       get: async (ref: string) => ref.includes("/dailyMixes/")
         ? { exists: () => state.mix !== null, data: () => state.mix }
         : ref.includes("/weeklyMixes/")
@@ -151,13 +151,11 @@ describe("daily mix persistence", () => {
     });
   });
 
-  it("replaces a saved mix when its rules version or favourite singers changed", async () => {
+  it("keeps a valid daily mix unchanged even when rules, preferences or force changed", async () => {
     state.mix = { songs, basedOn: ["Other"], playlists, rulesVersion: 1, singers: ["Other"], languages: ["en"] };
-    await saveMix(mix);
-    expect(state.set).toHaveBeenCalledWith("users/user-1/dailyMixes/2026-12-03", {
-      basedOn: ["Artist"], playlists: storedPlaylists(playlists), topPicks: storedPicks,
-      rulesVersion: 2, singers: ["Artist"], languages: ["en"],
-    });
+    await saveMix({ ...mix, force: true });
+    expect(state.set).not.toHaveBeenCalled();
+    expect(state.update).not.toHaveBeenCalled();
   });
 
   it("saves three playlists with ten songs", async () => {
@@ -183,13 +181,11 @@ describe("daily mix persistence", () => {
     });
   });
 
-  it("replaces a saved mix when its language preferences change", async () => {
+  it("keeps a valid daily mix unchanged when language preferences change", async () => {
     state.mix = { songs, basedOn: ["Artist"], playlists, rulesVersion: 2, singers: ["Artist"], languages: ["hi"] };
     await saveMix(mix);
-    expect(state.set).toHaveBeenCalledWith("users/user-1/dailyMixes/2026-12-03", {
-      basedOn: ["Artist"], playlists: storedPlaylists(playlists), topPicks: storedPicks,
-      rulesVersion: 2, singers: ["Artist"], languages: ["en"],
-    });
+    expect(state.set).not.toHaveBeenCalled();
+    expect(state.update).not.toHaveBeenCalled();
   });
 
   it("replaces a saved mix with a stale playlist", async () => {
@@ -206,10 +202,22 @@ describe("daily mix persistence", () => {
 
   it("saves weekly playlists under their week key", async () => {
     const weekly = { weekStart: "2026-12-14", playlists, rulesVersion: 4, singers: ["Artist"], languages: ["en"] };
-    await saveWeeklyMix(weekly);
+    const saved = await saveWeeklyMix(weekly);
     expect(state.set).toHaveBeenCalledWith("users/user-1/weeklyMixes/2026-12-14", {
       playlists: storedPlaylists(playlists), rulesVersion: 4, singers: ["Artist"], languages: ["en"],
     });
+    expect(saved.playlists).toEqual(playlists);
+  });
+
+  it("returns the existing weekly mix without overwriting it after a concurrent save", async () => {
+    state.weekly = { playlists, rulesVersion: 1, singers: ["Old artist"], languages: ["hi"] };
+    const replacement = playlists.map((playlist) => ({ ...playlist, name: `${playlist.name} changed` }));
+    const saved = await saveWeeklyMix({
+      weekStart: "2026-12-14", playlists: replacement, rulesVersion: 4, singers: ["Artist"], languages: ["en"],
+    });
+    expect(state.set).not.toHaveBeenCalled();
+    expect(saved.playlists).toEqual(playlists);
+    expect(saved.rulesVersion).toBe(1);
   });
 });
 

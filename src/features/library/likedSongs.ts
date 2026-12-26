@@ -1,6 +1,10 @@
 import type { Song } from "@/shared/types";
+import { cleanSongTitle } from "@/shared/songTitle";
 
-export const cleanSong = (song: Song): Song => JSON.parse(JSON.stringify(song));
+export const cleanSong = (song: Song): Song => {
+  const copy: Song = JSON.parse(JSON.stringify(song));
+  return song.source === "youtube" ? { ...copy, title: cleanSongTitle(copy.title) } : copy;
+};
 
 export function toggleLikedSongs(songs: Song[], song: Song): Song[] {
   const liked = songs.some((item) => item.id === song.id);

@@ -9,3 +9,4 @@ export const MIN_COLLECTION_SONGS = 0;
 export const MAX_COLLECTION_SONGS = 50;
 export const MIN_SONGS_PER_MIX = 10;
 export const MAX_SONGS_PER_MIX = 20;
+export const TOP_PICKS_SONG_COUNT = 10;

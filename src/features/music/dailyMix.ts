@@ -12,6 +12,7 @@ import {
   MIN_MIX_COUNT,
   MIN_SONGS_PER_MIX,
   MIXES_PER_COLLECTION_STEP,
+  TOP_PICKS_SONG_COUNT,
 } from "@/shared/mixConstants";
 
 export type MixTier = "Favourite" | "Learned" | "Searched" | "Heard" | "Discover" | "Trending";
@@ -293,20 +294,8 @@ export function topPicks(day: string, groups: SongGroup[], dailyMixes: Song[] | 
       ? source.name : song.artist);
     return keys(song, singer);
   }));
-  const lists: Song[][] = [];
-  const hasFavourites = groups.some(({ tier }) => tier === "Favourite");
-  const definitions = hasFavourites
-    ? [
-      ["Favourite", "Discover"], ["Searched", "Learned", "Heard", "Discover"],
-      ["Discover"], ["Trending"],
-    ] as MixTier[][]
-    : [["Discover"], ["Trending"]] as MixTier[][];
-  for (let index = 0; index < definitions.length; index += 1) {
-    let songs = selectSongs(Math.min(9, MAX_SONGS_PER_MIX / 2), groups, `${day}-top-${index}`, used, definitions[index]);
-    if (songs.length < 8) songs = selectSongs(8, groups, `${day}-top-fallback-${index}`, used, TIER_ORDER);
-    if (songs.length >= 8) lists.push(songs);
-  }
-  return lists;
+  const songs = selectSongs(TOP_PICKS_SONG_COUNT, groups, `${day}-top`, used, TIER_ORDER);
+  return songs.length === TOP_PICKS_SONG_COUNT ? [songs] : [];
 }
 
 export function weekStart(day: string | Date): string {
