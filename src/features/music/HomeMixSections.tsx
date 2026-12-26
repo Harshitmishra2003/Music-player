@@ -14,15 +14,13 @@ interface SectionStatus {
   loading: boolean;
 }
 
-export function TopPicksSection({ playlists, loading, error = "" }: SectionStatus & {
+export function TopPicksSection({ playlists, loading }: SectionStatus & {
   playlists: DailyPlaylist[];
-  error?: string;
 }) {
   return (
     <section className="home-section">
-      <div className="home-section-head"><div><p className="eyebrow">TOP PICKS · LAST 7 DAYS</p><h2>Top picks</h2>
+      <div className="home-section-head"><div><p className="eyebrow">TOP PICKS</p><h2>Top picks</h2>
       </div></div>
-      {error && <div className="notice error">{error}</div>}
       {loading ? <SectionSkeleton /> : playlists.length ? (
         <ScrollRail className="recommendations-rail" label="Recent top picks">
           {playlists.map((playlist) => (
@@ -61,8 +59,9 @@ export function DailyMixesSection({ playlists, loading, activityUnavailable }: S
   );
 }
 
-export function WeeklyPlaylistsSection({ playlists, loading }: SectionStatus & {
+export function WeeklyPlaylistsSection({ playlists, loading, signInRequired = false }: SectionStatus & {
   playlists: DailyPlaylist[];
+  signInRequired?: boolean;
 }) {
   return (
     <section className="home-section">
@@ -72,11 +71,13 @@ export function WeeklyPlaylistsSection({ playlists, loading }: SectionStatus & {
         <ScrollRail className="recommendations-rail" label="Weekly playlists">
           {playlists.map((playlist) => (
             <RecommendedPlaylist key={playlist.name} name={playlist.name} songs={playlist.songs}
-              reason="Combines this week's listening, favourite singers, discoveries and replay."
+              reason="Combines listening, favourite singers and discoveries for the week."
               id={`weekly:${playlist.name}`} />
           ))}
         </ScrollRail>
-      ) : <p className="empty">Not enough distinct songs are available to build a weekly playlist.</p>}
+      ) : <p className="empty">{signInRequired
+        ? "Sign in to save your weekly playlist."
+        : "Not enough distinct songs are available to build a weekly playlist yet."}</p>}
     </section>
   );
 }

@@ -217,7 +217,6 @@ export function HomeView() {
       {hasYouTubeKey && <TopPicksSection
         playlists={topPicksArchive}
         loading={waitingForData || generated.loading}
-        error={generated.error}
       />}
 
       {user && <DailyMixesSection
@@ -230,6 +229,7 @@ export function HomeView() {
         <WeeklyPlaylistsSection
           playlists={weeklyArchive}
           loading={waitingForData || generated.loading}
+          signInRequired={!user}
         />
       )}
 
@@ -305,8 +305,11 @@ export function RecommendedPlaylistView() {
 }
 
 /* ---------- Search ---------- */
+const SEARCH_RESULTS_PER_BATCH = 7;
+
 function SearchResults({ query }: { query: string }) {
   const [songs, setSongs] = useState<Song[]>([]);
+  const [visibleCount, setVisibleCount] = useState(SEARCH_RESULTS_PER_BATCH);
   const [nextPage, setNextPage] = useState<string | undefined>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -324,13 +327,19 @@ function SearchResults({ query }: { query: string }) {
   }, [query, retry]);
 
   const more = async () => {
+    if (visibleCount < ordered.length) {
+      setVisibleCount((count) => Math.min(count + SEARCH_RESULTS_PER_BATCH, ordered.length));
+      return;
+    }
     if (!nextPage || loading) return;
     setLoading(true);
     setError("");
     try {
       const page = await searchSongsPage(query, nextPage);
       if (active.current) {
-        setSongs((previous) => uniqueSearchSongs([...previous, ...page.songs]));
+        const combined = uniqueSearchSongs([...songs, ...page.songs]);
+        setSongs(combined);
+        setVisibleCount((count) => Math.min(count + SEARCH_RESULTS_PER_BATCH, combined.length));
         setNextPage(page.nextPageToken);
       }
     } catch (reason) {
@@ -340,16 +349,17 @@ function SearchResults({ query }: { query: string }) {
     }
   };
   const ordered = longSongsLast(songs);
+  const hasMore = visibleCount < ordered.length || !!nextPage;
   return (
     <>
-      {songs.length > 0 && <TrackList songs={ordered} source={{ id: `search:${query}`, name: `Search “${query}”` }} />}
+      {songs.length > 0 && <TrackList songs={ordered.slice(0, visibleCount)} source={{ id: `search:${query}`, name: `Search “${query}”` }} />}
       {loading && <Skeleton />}
       {error && <div className="notice error">{error}</div>}
       {error && !songs.length && <button className="pill ghost" onClick={() => {
         setError(""); setLoading(true); setRetry((value) => value + 1);
       }}>Try again</button>}
       {!loading && !error && !songs.length && <div className="empty">No songs found. Try another search.</div>}
-      {nextPage && <button className="pill ghost" disabled={loading} onClick={more}>View more</button>}
+      {hasMore && <button className="pill ghost" disabled={loading} onClick={more}>View more</button>}
     </>
   );
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Song } from "@/shared/types";
-import { likedSaveErrorMessage, toggleLikedSongs } from "./likedSongs";
+import { cleanSong, likedSaveErrorMessage, toggleLikedSongs } from "./likedSongs";
 
 const existing: Song = {
   id: "yt:one", title: "One", artist: "Artist", source: "youtube", videoId: "one",
@@ -16,6 +16,11 @@ describe("liked songs", () => {
     expect(result[0]).not.toHaveProperty("thumbnail");
     expect(result[0]).not.toHaveProperty("duration");
     expect(result[1]).toEqual(next);
+  });
+
+  it("cleans music-video labels before saving a YouTube song", () => {
+    expect(cleanSong({ ...next, title: "Artist - Song - Official Music Video" }).title)
+      .toBe("Artist - Song");
   });
 
   it("removes a liked song and cleans the remaining songs", () => {

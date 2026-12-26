@@ -90,7 +90,7 @@ export function AccountSettings() {
           <div className="settings-actions">
             <button className="pill ghost settings-feature-hidden" disabled={busy || !mixes.canRefresh} onClick={() => {
               if (!mixes.refreshMyMixes()) return;
-              toast("Refreshing your mixes. This can be done once per mix day.");
+              toast("Daily mixes stay fixed until the next mix day.");
             }}>Refresh my mixes</button>
             <button className="pill ghost settings-feature-hidden" disabled={busy} onClick={() => void clearTaste()}>Clear taste</button>
             <button className="pill ghost" disabled={busy} onClick={() => void clearHistory()}>Clear history</button>

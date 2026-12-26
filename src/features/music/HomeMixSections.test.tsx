@@ -10,11 +10,13 @@ const song = (id: string): Song => ({
   source: "youtube", duration: 180,
 });
 
+const songList = (id: string): Song[] => Array.from({ length: 10 }, (_, index) => song(`${id}-${index}`));
+
 const mix = (day: string, id: string): DailyMix => ({
   day,
   songs: [],
   basedOn: ["Singer"],
-  topPicks: [[song(id)]],
+  topPicks: [songList(id)],
 });
 
 describe("today's Top Picks display", () => {
@@ -25,8 +27,8 @@ describe("today's Top Picks display", () => {
     ], "2026-12-18");
 
     expect(playlists).toHaveLength(1);
-    expect(playlists[0].name).toBe("Your singers");
-    expect(playlists[0].songs).toEqual([song("today")]);
+    expect(playlists[0].name).toBe("Top picks");
+    expect(playlists[0].songs).toEqual(songList("today"));
   });
 
   it("shows no picks when today's mix has not been saved or generated", () => {
@@ -61,7 +63,7 @@ describe("Top picks archive", () => {
   it("shows one pick playlist from each of the latest seven days", () => {
     const mixes = Array.from({ length: 9 }, (_, index): DailyMix => ({
       ...mix(`2026-12-${String(19 - index).padStart(2, "0")}`, `top-${index}`),
-      topPicks: [[song(`top-${index}`)], [song(`extra-${index}`)]],
+      topPicks: [songList(`top-${index}`), songList(`extra-${index}`)],
     }));
 
     const entries = topPicksArchiveEntries(mixes);
@@ -72,6 +74,7 @@ describe("Top picks archive", () => {
       "2026-12-15", "2026-12-14", "2026-12-13",
     ]);
     expect(entries.map(({ playlist }) => playlist.songs[0].videoId))
-      .toEqual(["top-0", "top-1", "top-2", "top-3", "top-4", "top-5", "top-6"]);
+      .toEqual(["top-0-0", "top-1-0", "top-2-0", "top-3-0", "top-4-0", "top-5-0", "top-6-0"]);
+    expect(entries.map(({ playlist }) => playlist.songs.length)).toEqual(Array(7).fill(10));
   });
 });

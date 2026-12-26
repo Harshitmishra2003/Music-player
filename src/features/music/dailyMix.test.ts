@@ -98,15 +98,13 @@ describe("playlist generation", () => {
     expect(replay?.songs.every((track) => !reserved.has(track.videoId))).toBe(true);
   });
 
-  it("builds four top-pick lists without repeats across lists or any daily mix", () => {
+  it("builds one ten-song top-pick list without repeats or daily-mix overlap", () => {
     const daily = dailyPlaylists("2026-12-18", groups, 0);
     const picks = topPicks("2026-12-18", groups, daily.map((playlist) => playlist.songs));
-    expect(picks).toHaveLength(4);
+    expect(picks).toHaveLength(1);
     expect(picks[0][0].artist.startsWith("Singer ")).toBe(true);
     picks.forEach((playlist) => {
-      expect(playlist.length).toBeGreaterThanOrEqual(8);
-      expect(playlist.length).toBeLessThanOrEqual(9);
-      verifyPlaylist(playlist, playlist.length);
+      verifyPlaylist(playlist, 10);
     });
     const pickedIds = picks.flatMap((playlist) => playlist.map((track) => track.videoId));
     expect(new Set(pickedIds).size).toBe(pickedIds.length);
@@ -125,11 +123,9 @@ describe("playlist generation", () => {
       group("Trending", "", "trending", 30),
     ];
     const picks = topPicks("2026-12-18", newUserGroups, []);
-    expect(picks).toHaveLength(2);
+    expect(picks).toHaveLength(1);
     picks.forEach((list) => {
-      expect(list.length).toBeGreaterThanOrEqual(8);
-      expect(list.length).toBeLessThanOrEqual(9);
-      verifyPlaylist(list, list.length);
+      verifyPlaylist(list, 10);
     });
   });
 
